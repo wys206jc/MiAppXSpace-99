@@ -2,6 +2,12 @@
 
 最新版本放在最前面。发布新版本时，在顶部增加版本段落，同时提高版本号和 versionCode；更新内容使用 Markdown 编写，小节标题使用三级标题。
 
+## 1.1.12
+versionCode: 10112
+
+- 媒体卷 UNMOUNTABLE 真因与修复：dumpsys mount 显示 emulated;998 state=UNMOUNTABLE（999/0 MOUNTED）。dex 核实 onVolumeCreatedLocked 对与父空间共享媒体的克隆 profile，若 supportsExternalStorage(user)=false（该空间无外部存储服务，即未装 MediaProvider）直接忽略该卷、永不挂载；1.1.11 的 onUnlockUser/completeUnlockUser/maybeRemountVolumes 回调不会重挂已忽略的卷。现同步/开机/创建空间时先补装 MediaProvider，再走官方 IStorageManager.mount("emulated;<id>") 路径真挂载并等待卷状态 MOUNTED 后才重扫，卷状态写入同步结果；只碰模块空间、不碰 999/主空间，失败如实显示。
+- 备注服务端显示：借鉴上游 DisplayHooks，在 system_server Hook getApplicationInfo/getActivityInfo/getPackageInfo/getLauncherActivities/最近任务，仅调用方为桌面/SystemUI/设置且目标为模块空间 998..900 时复制对象改 nonLocalizedLabel 为备注名（无备注「原名·空间号」），备注文件由 system_server 读（mtime+长度戳缓存），防重入、异常返回原结果；不碰 999、调用方不含 securitycore/securitycenter。重启后备注名直接显示，不再需要重新保存备注；桌面进程 Hook 保留兜底。
+
 ## 1.1.11
 versionCode: 10111
 

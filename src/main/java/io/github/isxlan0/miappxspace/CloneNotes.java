@@ -13,15 +13,16 @@ final class CloneNotes {
 
     static synchronized String get(String pkg, int user) {
         try {
-            // Stamp includes length: mtime alone has coarse granularity
-            // and a same-second remark edit was served stale from cache.
-            // No cache: remark edits must be seen on the very next title
-            // bind; stamp-based caching served stale remarks on device
-            // even after the launcher restarted (1.1.10).
-            if (true) {
+            // Stamp cache (mtime+length): system_server reads this on
+            // the PMS hot path (1.1.12 DisplayHooks), so do not re-read
+            // the file per call; a remark edit changes length and/or
+            // mtime (set() also bumps mtime explicitly).
+            String stamp = FILE.isFile() ? FILE.lastModified() + ":" + FILE.length() : "none";
+            if (cache == null || !stamp.equals(cacheStamp)) {
                 Properties p = new Properties();
                 if (FILE.isFile()) try (InputStream in = new FileInputStream(FILE)) { p.load(in); }
                 cache = p;
+                cacheStamp = stamp;
             }
             String v = cache.getProperty(pkg + "@" + user);
             return v == null ? "" : v;

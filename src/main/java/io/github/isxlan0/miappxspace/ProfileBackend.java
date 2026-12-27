@@ -315,28 +315,48 @@ final class ProfileBackend {
             return "MediaProvider补装失败:"+e+"; ";
         }
     }
-    // Clone-profile external volume may never be FUSE-mounted: scan_file
-    // then fails "Volume external_primary not found" (device-verified
-    // 1.1.10) and the gallery stays empty. StorageManagerService mounts
-    // a user's emulated storage in onUnlockUser; module profiles are
-    // started but apparently not unlocked through that path (999 is
-    // handled by MIUI). Ask the local mount service to unlock/remount
-    // this module user only. Fail-safe: log and continue.
+    // Clone-profile external volume stays UNMOUNTABLE (device dumpsys
+    // mount, 1.1.11): onVolumeCreatedLocked ignores an emulated volume
+    // whose user shares media with the parent (CLONE type) when
+    // supportsExternalStorage(user) is false, i.e. no external-storage
+    // service resolves for that user. Module spaces initially had no
+    // MediaProvider, so the volume was ignored at creation and the
+    // unlock callbacks (onUnlockUser etc., tried in 1.1.11) never
+    // re-mount it. Now that ensureMediaProvider installs the provider
+    // first, call the official IStorageManager.mount(String) path
+    // (dex-verified: permission check + isMountDisallowed + private
+    // mount(VolumeInfo) -> IVold.mount) for this module volume only,
+    // then wait for the state to become MOUNTED before scanning.
+    // Fail-safe: log state and continue; never touches 999/owner.
+    static int volumeState(Object binder,int id){
+        try{
+            java.lang.reflect.Field f=binder.getClass().getDeclaredField("mVolumes");
+            f.setAccessible(true);
+            Object vol=((java.util.Map<?,?>)f.get(binder)).get("emulated;"+id);
+            if(vol==null)return -1;
+            return (Integer)vol.getClass().getMethod("getState").invoke(vol);
+        }catch(Throwable e){return -2;}
+    }
     static String ensureStorageMounted(int id){
         if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)return "";
         StringBuilder log=new StringBuilder();
         try{
             Object binder=Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,"mount");
             if(binder==null)return "mount服务不可用; ";
-            for(String m:new String[]{"onUnlockUser","completeUnlockUser","maybeRemountVolumes"}){
-                try{
-                    java.lang.reflect.Method mm=binder.getClass().getDeclaredMethod(m,int.class);
-                    mm.setAccessible(true);mm.invoke(binder,id);
-                    log.append(m).append(" ok; ");
-                }catch(Throwable e){log.append(m).append("失败:").append(e.getCause()!=null?e.getCause():e).append("; ");}
+            int state=volumeState(binder,id);
+            log.append("卷状态=").append(state).append("; ");
+            if(state==2||state==3){log.append("卷已挂载; ");return log.toString();}
+            try{
+                java.lang.reflect.Method mm=binder.getClass().getMethod("mount",String.class);
+                mm.invoke(binder,"emulated;"+id);
+                log.append("mount已请求; ");
+            }catch(Throwable e){log.append("mount失败:").append(e.getCause()!=null?e.getCause():e).append("; ");}
+            for(int i=0;i<12;i++){
+                try{Thread.sleep(250);}catch(InterruptedException ignored){}
+                state=volumeState(binder,id);
+                if(state==2||state==3)break;
             }
-            // Give vold/FUSE a moment to mount before scanning.
-            try{Thread.sleep(800);}catch(InterruptedException ignored){}
+            log.append("挂载后卷状态=").append(state).append(state==2||state==3?"(MOUNTED); ":"(未挂载); ");
         }catch(Throwable e){
             android.util.Log.e(ProfileHook.TAG,"ensureStorageMounted "+id+" failed",e);
             log.append("卷挂载失败:").append(e).append("; ");
@@ -416,7 +436,7 @@ final class ProfileBackend {
                 if(!Integer.valueOf(id).equals(field(u,"id")))throw new IllegalStateException("Unexpected created profile ID");
                 p.setProperty("space."+id,field(u,"serialNumber").toString());p.remove("pending."+id);CloneRegistry.write(p);
             }catch(Exception e){if(user(id)==null){p.remove("space."+id);p.remove("pending."+id);CloneRegistry.write(p);}throw e;}
-            verify(id,p);boot(id);markSetupComplete(id);ensureMediaProvider(id);out.putInt("user",id);return;
+            verify(id,p);boot(id);markSetupComplete(id);ensureMediaProvider(id);ensureStorageMounted(id);out.putInt("user",id);return;
         }
         if("remove-space".equals(op)){
             if(id==CloneSlots.STOCK)throw new IllegalArgumentException("Never removes the stock profile 999");

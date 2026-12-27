@@ -265,6 +265,10 @@ public final class ProfileHook extends io.github.libxposed.api.XposedModule {
             HookReflect.findClass("android.app.ProfilerInfo",p.classLoader),
             String.class,int.class,int.class,String.class,int.class);
         ProfileBackend.install(p.classLoader);
+        // 1.1.12: server-side remark labels (DisplayHooks). Fail-safe:
+        // a label-hook failure must never take down the core clone hooks.
+        try{DisplayHooks.install(p.classLoader);Log.i(TAG,"DisplayHooks installed");}
+        catch(Throwable e){Log.e(TAG,"DisplayHooks install failed, launcher hook remains",e);}
         Hooks.hookMethod(checkControl,new HookCallback(){
             @Override protected void beforeHookedMethod(Param m){ProfileRouting.check(m);}
         });
