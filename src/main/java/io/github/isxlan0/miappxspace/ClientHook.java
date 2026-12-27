@@ -1,6 +1,7 @@
 // OS1 adaptation: identity hook everywhere, label/badge hooks in launcher.
 package io.github.isxlan0.miappxspace;
 
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.Drawable;
 import android.os.UserHandle;
@@ -58,38 +59,90 @@ final class ClientHook {
         catch(Throwable ignored){ return ""; }
     }
 
-    private static void installLauncherDisplay(PackageContext p){
+    private static String decorate(String base,String pkg,int user){
+        if(base==null||!CloneSlots.allowed(user))return base;
+        String note=CloneNotes.get(pkg,user);
+        if(!note.isEmpty())return note;
+        if(base.endsWith("\u00b7"+user))return base;
+        return base+"\u00b7"+user;
+    }
+    private static int itemUserId(Object item){
+        try{ Object v=HookReflect.callMethod(item,"getUserId"); if(v instanceof Integer)return (Integer)v; }catch(Throwable ignored){}
         try{
-            // MiuiHome calls ApplicationInfo/ActivityInfo.loadLabel, which
-            // override PackageItemInfo.loadLabel; hooking the base class
-            // (1.1.5) was bypassed by virtual dispatch. Hook both concrete
-            // classes; the guard prevents double suffix when ActivityInfo
-            // delegates to ApplicationInfo. Icon badge: MiuiHome already
-            // badges non-owner icons (IconCache.createBadgedIconBitmap),
-            // so no loadIcon hook (avoids double badges).
-            HookCallback labelHook=new HookCallback(){
-                @Override protected void afterHookedMethod(Param m){
-                    try{
-                        if(!(m.getResult() instanceof CharSequence))return;
-                        int user=userOf(m.thisObject);
-                        if(!CloneSlots.allowed(user))return;
-                        String note=CloneNotes.get(packageOf(m.thisObject),user);
-                        String base=m.getResult().toString();
-                        if(!note.isEmpty()&&base.equals(note))return;
-                        if(base.endsWith("\u00b7"+user))return;
-                        m.setResult(note.isEmpty()?base+"\u00b7"+user:note);
-                    }catch(Throwable ignored){ /* keep original label */ }
-                }
-            };
-            for(String cls:new String[]{"android.content.pm.ApplicationInfo","android.content.pm.ActivityInfo"}){
+            Object u=HookReflect.callMethod(item,"getUser");
+            if(u instanceof UserHandle)return ((UserHandle)u).getIdentifier();
+        }catch(Throwable ignored){}
+        return userOf(item);
+    }
+    private static String itemPackage(Object item){
+        try{ Object v=HookReflect.callMethod(item,"getPackageName"); if(v!=null)return v.toString(); }catch(Throwable ignored){}
+        try{
+            Object cn=HookReflect.callMethod(item,"getComponentName");
+            if(cn!=null){ Object v=HookReflect.callMethod(cn,"getPackageName"); if(v!=null)return v.toString(); }
+        }catch(Throwable ignored){}
+        return packageOf(item);
+    }
+
+    private static void installLauncherDisplay(PackageContext p){
+        // Dex-verified on MiuiHomeT RELEASE-4.39.12.6889: existing desktop
+        // icons read their title from the favorites DB (ItemInfo.getTitle /
+        // ShortcutInfo.getTitle(Context)); the app drawer uses
+        // LauncherActivityInfo.getLabel(). loadLabel hooks (1.1.6) were
+        // never on those paths, so titles stayed original on device.
+        // Icon badge: MiuiHome already badges non-owner icons, no icon hook.
+        HookCallback titleHook=new HookCallback(){
+            @Override protected void afterHookedMethod(Param m){
                 try{
-                    Class<?> item=HookReflect.findClass(cls,p.classLoader);
-                    HookReflect.findAndHookMethod(item,"loadLabel",PackageManager.class,labelHook);
-                }catch(Throwable e){Log.e(ProfileHook.TAG,"label hook skipped "+cls,e);}
+                    if(!(m.getResult() instanceof CharSequence))return;
+                    int user=itemUserId(m.thisObject);
+                    if(!CloneSlots.allowed(user))return;
+                    m.setResult(decorate(m.getResult().toString(),itemPackage(m.thisObject),user));
+                }catch(Throwable ignored){ /* keep original title */ }
             }
-            Hooks.log(ProfileHook.TAG+": OS1 launcher label/badge hooks ready");
-        }catch(Throwable error){
-            Log.e(ProfileHook.TAG,"OS1 launcher display hooks skipped",error);
+        };
+        // Guard the DB write-back (checkAllAppsLabel) so it cannot restore
+        // the plain name over the decorated one.
+        HookCallback writeGuard=new HookCallback(){
+            @Override protected void beforeHookedMethod(Param m){
+                try{
+                    if(m.args.length==0||!(m.args[0] instanceof CharSequence))return;
+                    int user=itemUserId(m.thisObject);
+                    if(!CloneSlots.allowed(user))return;
+                    m.args[0]=decorate(m.args[0].toString(),itemPackage(m.thisObject),user);
+                }catch(Throwable ignored){ /* keep original write */ }
+            }
+        };
+        try{
+            Class<?> lai=HookReflect.findClass("android.content.pm.LauncherActivityInfo",p.classLoader);
+            HookReflect.findAndHookMethod(lai,"getLabel",titleHook);
+        }catch(Throwable e){Log.e(ProfileHook.TAG,"LauncherActivityInfo.getLabel hook skipped",e);}
+        try{
+            Class<?> item=HookReflect.findClass("com.miui.home.launcher.ItemInfo",p.classLoader);
+            HookReflect.findAndHookMethod(item,"getTitle",titleHook);
+        }catch(Throwable e){Log.e(ProfileHook.TAG,"ItemInfo.getTitle hook skipped",e);}
+        try{
+            Class<?> shortcut=HookReflect.findClass("com.miui.home.launcher.ShortcutInfo",p.classLoader);
+            HookReflect.findAndHookMethod(shortcut,"getTitle",Context.class,titleHook);
+            HookReflect.findAndHookMethod(shortcut,"setTitleAndUpdateDB",CharSequence.class,Context.class,writeGuard);
+            HookReflect.findAndHookMethod(shortcut,"setLabelAndUpdateDB",CharSequence.class,Context.class,writeGuard);
+        }catch(Throwable e){Log.e(ProfileHook.TAG,"ShortcutInfo title hooks skipped",e);}
+        // Keep loadLabel hooks for any other label path in the launcher.
+        HookCallback labelHook=new HookCallback(){
+            @Override protected void afterHookedMethod(Param m){
+                try{
+                    if(!(m.getResult() instanceof CharSequence))return;
+                    int user=userOf(m.thisObject);
+                    if(!CloneSlots.allowed(user))return;
+                    m.setResult(decorate(m.getResult().toString(),packageOf(m.thisObject),user));
+                }catch(Throwable ignored){ /* keep original label */ }
+            }
+        };
+        for(String cls:new String[]{"android.content.pm.ApplicationInfo","android.content.pm.ActivityInfo"}){
+            try{
+                Class<?> item=HookReflect.findClass(cls,p.classLoader);
+                HookReflect.findAndHookMethod(item,"loadLabel",PackageManager.class,labelHook);
+            }catch(Throwable e){Log.e(ProfileHook.TAG,"label hook skipped "+cls,e);}
         }
+        Hooks.log(ProfileHook.TAG+": OS1 launcher title hooks ready");
     }
 }

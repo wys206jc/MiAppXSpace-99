@@ -187,14 +187,29 @@ final class ProfileBackend {
         }
         if("location".equals(key))
             try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,"android.permission.ACCESS_COARSE_LOCATION",id);}catch(Throwable ignored){}
-        if("installed".equals(key)){
-            // MIUI AppOp layer on top of the runtime permission; resolve the
-            // constant at runtime, fail-safe if absent on this ROM.
+        // Second layer: AppOps. Verified on device (1.1.6): runtime
+        // permission granted=true for 998 but no READ_MEDIA_* AppOp allow
+        // record (999 had one), so the clone still could not read media.
+        // Set both layers as a pair for every switch; MODE_ALLOWED=0,
+        // closing restores MODE_DEFAULT=3 instead of forcing IGNORED.
+        String[] ops;
+        switch(key){
+            case "notify": ops=new String[]{"OP_POST_NOTIFICATION"}; break;
+            case "installed": ops=new String[]{"OP_GET_INSTALLED_APPS"}; break;
+            case "storage": ops=new String[]{"OP_READ_EXTERNAL_STORAGE","OP_READ_MEDIA_IMAGES","OP_READ_MEDIA_VIDEO","OP_READ_MEDIA_AUDIO"}; break;
+            case "media": ops=new String[]{"OP_READ_MEDIA_IMAGES","OP_READ_MEDIA_VIDEO","OP_READ_MEDIA_AUDIO"}; break;
+            case "camera": ops=new String[]{"OP_CAMERA"}; break;
+            case "mic": ops=new String[]{"OP_RECORD_AUDIO"}; break;
+            case "location": ops=new String[]{"OP_FINE_LOCATION","OP_COARSE_LOCATION"}; break;
+            case "contacts": ops=new String[]{"OP_READ_CONTACTS"}; break;
+            default: ops=new String[0];
+        }
+        for(String opName:ops){
             try{
-                int code=Class.forName("android.app.AppOpsManager").getField("OP_GET_INSTALLED_APPS").getInt(null);
+                int code=Class.forName("android.app.AppOpsManager").getField(opName).getInt(null);
                 Object appops=service("appops","com.android.internal.app.IAppOpsService");
-                Reflect.call(appops,"setMode",code,appUid(pkg,id),pkg,on?0:1);
-            }catch(Throwable e){android.util.Log.e(ProfileHook.TAG,"OP_GET_INSTALLED_APPS setMode failed",e);}
+                Reflect.call(appops,"setMode",code,appUid(pkg,id),pkg,on?0:3);
+            }catch(Throwable e){android.util.Log.e(ProfileHook.TAG,opName+" setMode failed",e);}
         }
         if("notify".equals(key)){
             Object notif=service("notification","android.app.INotificationManager");
@@ -206,9 +221,12 @@ final class ProfileBackend {
         for(String[] def:PERMS){
             boolean on=permGranted(pkg,def[2],id);
             if("notify".equals(def[0])){
+                // Old-targetSdk apps keep POST_NOTIFICATIONS granted=false
+                // yet notifications arrive via the per-uid switch (verified
+                // on device); the switch alone decides the displayed state.
                 try{
                     Object notif=service("notification","android.app.INotificationManager");
-                    on=on&&Boolean.TRUE.equals(Reflect.call(notif,"areNotificationsEnabledForPackage",pkg,appUid(pkg,id)));
+                    on=Boolean.TRUE.equals(Reflect.call(notif,"areNotificationsEnabledForPackage",pkg,appUid(pkg,id)));
                 }catch(Throwable ignored){}
             }
             sb.append(def[0]).append('=').append(on?1:0).append('\n');
