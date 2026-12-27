@@ -186,15 +186,15 @@ public final class MainActivity extends Activity {
             create.setOnClickListener(v -> confirmCreate(app, label));
             row.addView(create, new LinearLayout.LayoutParams(0, -2, 1));
             for (int id : ids) {
-                String shown = displayName(app.packageName, label, id);
+                String shownName = displayName(app.packageName, label, id);
                 Button start = smallButton("启动 " + id);
-                start.setOnClickListener(v -> runMiapp("start " + app.packageName + " " + id, "启动 " + shown + " 分身 " + id));
+                start.setOnClickListener(v -> runMiapp("start " + app.packageName + " " + id, "启动 " + shownName + " 分身 " + id));
                 row.addView(start, new LinearLayout.LayoutParams(0, -2, 1));
                 Button note = smallButton("备注 " + id);
                 note.setOnClickListener(v -> editNote(app, label, id));
                 row.addView(note, new LinearLayout.LayoutParams(0, -2, 1));
                 Button remove = smallButton("删除 " + id);
-                remove.setOnClickListener(v -> confirmRemove(app, shown, id));
+                remove.setOnClickListener(v -> confirmRemove(app, shownName, id));
                 row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
             }
             LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
