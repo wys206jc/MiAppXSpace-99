@@ -12,7 +12,7 @@ from prepare_dependencies import prepare
 
 ROOT = Path(__file__).resolve().parent
 SDK = Path(os.environ.get('ANDROID_SDK_ROOT') or os.environ.get('ANDROID_HOME') or str(Path(os.environ.get('LOCALAPPDATA', Path.home()/'AppData/Local'))/'Android/Sdk'))
-TOOLS = SDK / 'build-tools/34.0.0'
+TOOLS = SDK / 'build-tools/35.0.0'
 ANDROID = SDK / 'platforms/android-33/android.jar'
 # OS1 v1 skips these features; excluding them also keeps SDK 34+ API
 # references out of the Android 13 compile.

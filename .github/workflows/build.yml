@@ -58,7 +58,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $sdkManager)) { throw 'Android sdkmanager is missing.' }
           1..100 | ForEach-Object { 'y' } | & $sdkManager --licenses
           if ($LASTEXITCODE -ne 0) { throw 'Android SDK license acceptance failed.' }
-          & $sdkManager 'build-tools;34.0.0' 'platforms;android-33'
+          & $sdkManager 'build-tools;35.0.0' 'platforms;android-33'
           if ($LASTEXITCODE -ne 0) { throw 'Android SDK installation failed.' }
           "ANDROID_SDK_ROOT=$sdkPath" >> $env:GITHUB_ENV
       - name: Download and verify libxposed API 102 dependencies
