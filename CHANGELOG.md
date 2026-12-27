@@ -2,6 +2,11 @@
 
 最新版本放在最前面。发布新版本时，在顶部增加版本段落，同时提高版本号和 versionCode；更新内容使用 Markdown 编写，小节标题使用三级标题。
 
+## 1.1.1
+versionCode: 10101
+
+- 修复澎湃 1.0 真机创建分身报「Cannot add more profiles of type CLONE」：原配额 Hook 只改 UserTypeDetails 的小 getter，真机上系统配额公式看到的仍是原值 1。改为同时 Hook 系统实际咨询的配额方法（getRemainingCreatableProfileCount、canAddMoreProfilesToUser、getMaxUsersOfTypePerParent），严格限定 CLONE 类型、父用户 0、上限 100；全局用户上限仅在已批准的模块创建线程内放行。配额回调加日志，失败不再静默。
+
 ## 1.1.0
 versionCode: 10100
 

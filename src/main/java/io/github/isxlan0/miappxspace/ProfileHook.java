@@ -107,20 +107,104 @@ public final class ProfileHook extends io.github.libxposed.api.XposedModule {
             }
         }).isEmpty())throw new IllegalStateException("Profile query method missing");
         HookCallback quota=new HookCallback(){
-            @Override protected void afterHookedMethod(Param m)throws Throwable{
-                // OS1 UserTypeDetails has no getName(); the type name is mName.
-                if(CloneRegistry.TYPE.equals(HookReflect.getObjectField(m.thisObject,"mName"))){
-                    // Existing legacy spaces remain usable without consuming the three new slots.
-                    int legacy=0;Properties p=CloneRegistry.read();
-                    for(int id=CloneRegistry.MIN;id<CloneSlots.MIN_ACTIVE;id++)if(CloneRegistry.extra(id,p)){
-                        Object u=Reflect.call(HookReflect.getStaticObjectField(ums,"sInstance"),"getUserInfo",id);
-                        if(u!=null&&CloneRegistry.TYPE.equals(u.getClass().getField("userType").get(u))&&Integer.valueOf(0).equals(u.getClass().getField("profileGroupId").get(u)))legacy++;
+            @Override protected void afterHookedMethod(Param m){
+                // OS1: mName holds the full type name (verified in services.jar;
+                // getName() also exists). On the real device this getter hook
+                // alone did not change the value seen by the quota formula
+                // (tiny getter inlined into its AOT caller, or a silently
+                // restored callback), so log loudly and rely on the larger
+                // quota methods hooked below as the primary path.
+                try{
+                    Object name=HookReflect.getObjectField(m.thisObject,"mName");
+                    if(CloneRegistry.TYPE.equals(name)){
+                        Log.i(TAG,"Quota getter "+m.method.getName()+" stock="+m.getResult()
+                                +" -> "+CloneRegistry.LIMIT);
+                        m.setResult(CloneRegistry.LIMIT);
+                    }else if(name!=null&&name.toString().contains("CLONE")){
+                        Log.e(TAG,"Quota getter "+m.method.getName()+" unexpected mName="+name);
                     }
-                    m.setResult(CloneRegistry.LIMIT+legacy);
+                }catch(Throwable error){
+                    Log.e(TAG,"Quota getter callback failed",error);
                 }
             }
         };
         if(Hooks.hookAllMethods(details,"getMaxAllowed",quota).isEmpty()||Hooks.hookAllMethods(details,"getMaxAllowedPerParent",quota).isEmpty())throw new IllegalStateException("CLONE quota methods missing");
+        // Primary quota path on OS1: hook the larger UMS methods that the
+        // creation flow actually consults (verified call chain in this ROM:
+        // createProfileForUserWithThrow -> createUserInternal ->
+        // createUserInternalUncheckedNoTracing -> canAddMoreProfilesToUser ->
+        // getRemainingCreatableProfileCount, whose formula is
+        // min(global, perParent-count, maxAllowed-count) with stock
+        // perParent=1 and count=1 for the existing 999 profile).
+        // Scoped strictly to CLONE profiles of parent 0, capped at LIMIT.
+        HookCallback remaining=new HookCallback(){
+            @Override protected void afterHookedMethod(Param m){
+                try{
+                    if(m.hasThrowable()||!CloneRegistry.TYPE.equals(m.args[0])
+                            ||!Integer.valueOf(0).equals(m.args[1]))return;
+                    int[] ids=(int[])Reflect.call(m.thisObject,"getProfileIds",0,CloneRegistry.TYPE,false);
+                    int count=ids==null?0:ids.length;
+                    int allowed=CloneRegistry.LIMIT-count+(Boolean.TRUE.equals(m.args[2])?1:0);
+                    int original=m.getResult() instanceof Integer?(Integer)m.getResult():0;
+                    Log.i(TAG,"Remaining CLONE profiles stock="+original+" count="+count
+                            +" -> "+Math.max(original,allowed));
+                    if(allowed>original)m.setResult(allowed);
+                }catch(Throwable error){
+                    Log.e(TAG,"Remaining-profiles callback failed; keeping stock result",error);
+                }
+            }
+        };
+        HookReflect.findAndHookMethod(ums,"getRemainingCreatableProfileCount",
+                String.class,int.class,boolean.class,remaining);
+        HookCallback canAdd=new HookCallback(){
+            @Override protected void afterHookedMethod(Param m){
+                try{
+                    if(m.hasThrowable()||Boolean.TRUE.equals(m.getResult())
+                            ||!CloneRegistry.TYPE.equals(m.args[0])
+                            ||!Integer.valueOf(0).equals(m.args[1]))return;
+                    int[] ids=(int[])Reflect.call(m.thisObject,"getProfileIds",0,CloneRegistry.TYPE,false);
+                    int count=ids==null?0:ids.length;
+                    Log.i(TAG,"canAddMoreProfilesToUser CLONE stock=false count="+count);
+                    if(count<CloneRegistry.LIMIT)m.setResult(true);
+                }catch(Throwable error){
+                    Log.e(TAG,"canAddMoreProfilesToUser callback failed; keeping stock result",error);
+                }
+            }
+        };
+        HookReflect.findAndHookMethod(ums,"canAddMoreProfilesToUser",
+                String.class,int.class,boolean.class,canAdd);
+        HookCallback perParent=new HookCallback(){
+            @Override protected void afterHookedMethod(Param m){
+                try{
+                    if(m.hasThrowable())return;
+                    Object arg=m.args[0];
+                    boolean clone=CloneRegistry.TYPE.equals(arg)
+                            ||(arg!=null&&CloneRegistry.TYPE.equals(
+                                HookReflect.getObjectField(arg,"mName")));
+                    if(clone){
+                        Log.i(TAG,"getMaxUsersOfTypePerParent CLONE stock="+m.getResult()
+                                +" -> "+CloneRegistry.LIMIT);
+                        m.setResult(CloneRegistry.LIMIT);
+                    }
+                }catch(Throwable error){
+                    Log.e(TAG,"getMaxUsersOfTypePerParent callback failed; keeping stock result",error);
+                }
+            }
+        };
+        HookReflect.findAndHookMethod(ums,"getMaxUsersOfTypePerParent",details,perParent);
+        HookReflect.findAndHookMethod(ums,"getMaxUsersOfTypePerParent",String.class,perParent);
+        // The global user cap (UserManager.getMaxSupportedUsers) is checked
+        // separately during creation. Only bypass it on the exact thread
+        // carrying an approved module creation request (requested is set by
+        // the creation hook below after registry validation).
+        HookReflect.findAndHookMethod(ums,"isUserLimitReached",new HookCallback(){
+            @Override protected void afterHookedMethod(Param m){
+                if(Boolean.TRUE.equals(m.getResult())&&requested.get()!=null){
+                    Log.i(TAG,"isUserLimitReached bypassed for approved CLONE creation id="+requested.get());
+                    m.setResult(false);
+                }
+            }
+        });
         // Only a root request matching the protected registry may select a reserved ID.
         // Hook exactly the reviewed signature selected from this ROM, including trailing parameters.
         Hooks.hookMethod(creation,new HookCallback(){
