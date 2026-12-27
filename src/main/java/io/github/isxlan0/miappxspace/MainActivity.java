@@ -1,8 +1,11 @@
 package io.github.isxlan0.miappxspace;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -13,14 +16,20 @@ import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** Module information and project links; opening this page does not require root. */
+/** Module status, clone manager (OS1) and project links. */
 public final class MainActivity extends Activity {
     private LinearLayout content;
+    private LinearLayout managerList;
+    private TextView managerStatus;
+    private EditText managerFilter;
+    private final java.util.Map<String,java.util.List<Integer>> cloneMap=new java.util.HashMap<>();
+    private boolean managerBusy;
     private int background, surface, ink, muted, accent, border;
     private TextView activation,frameworkInfo,healthDetail;
     private final android.os.Handler statusHandler=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -110,7 +119,169 @@ public final class MainActivity extends Activity {
         healthDetail=text(status,"",14,muted,false);
         frameworkInfo.setTextIsSelectable(true);healthDetail.setTextIsSelectable(true);
         showStatus(ActivationStatus.evaluate(!ModuleApplication.services.isEmpty()));
+        renderManager();
         renderAbout();
+    }
+    // ---- OS1 clone manager -------------------------------------------------
+    // Lists every third-party app (system apps are never cloned) and drives
+    // the root control entry /data/adb/modules/miapp_xspace/bin/miapp, which
+    // talks to system_server over binder. No pm/cmd shell commands are used.
+    private void renderManager() {
+        LinearLayout card = card("分身管理（HyperOS 1.0 测试版）");
+        text(card, "系统分身 999 由系统双开管理，这里只管理模块槽位 998..900。第一次请只建 1 个分身，用酷安这类无害应用验证桌面启动、跳转和通知，再扩大。删除分身会清除该分身数据。", 14, muted, false);
+        managerStatus = text(card, "点「刷新分身列表」读取现有分身（首次会弹 Magisk 授权）。", 14, ink, false);
+        Button refresh = new Button(this); refresh.setText("刷新分身列表"); refresh.setAllCaps(false);
+        refresh.setTextColor(accent); refresh.setBackgroundTintList(ColorStateList.valueOf(surface));
+        refresh.setMinHeight(dp(48));
+        refresh.setOnClickListener(v -> refreshClones());
+        card.addView(refresh, new LinearLayout.LayoutParams(-1, -2));
+        managerFilter = new EditText(this);
+        managerFilter.setHint("搜索应用名或包名");
+        managerFilter.setTextColor(ink); managerFilter.setHintTextColor(muted);
+        managerFilter.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int b,int c){}
+            public void onTextChanged(CharSequence s,int a,int b,int c){renderAppRows();}
+            public void afterTextChanged(android.text.Editable s){}
+        });
+        card.addView(managerFilter, new LinearLayout.LayoutParams(-1, -2));
+        managerList = column();
+        card.addView(managerList, new LinearLayout.LayoutParams(-1, -2));
+        renderAppRows();
+    }
+    private java.util.List<ApplicationInfo> thirdPartyApps() {
+        PackageManager pm = getPackageManager();
+        java.util.List<ApplicationInfo> apps = new java.util.ArrayList<>();
+        for (ApplicationInfo app : pm.getInstalledApplications(0)) {
+            if ((app.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+            if (!app.enabled) continue;
+            if (getPackageName().equals(app.packageName)) continue;
+            apps.add(app);
+        }
+        apps.sort((a, b) -> String.valueOf(a.loadLabel(pm)).compareToIgnoreCase(String.valueOf(b.loadLabel(pm))));
+        return apps;
+    }
+    private void renderAppRows() {
+        if (managerList == null) return;
+        managerList.removeAllViews();
+        String filter = managerFilter == null ? "" : managerFilter.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+        PackageManager pm = getPackageManager();
+        int shown = 0;
+        for (ApplicationInfo app : thirdPartyApps()) {
+            String label = String.valueOf(app.loadLabel(pm));
+            if (!filter.isEmpty() && !label.toLowerCase(java.util.Locale.ROOT).contains(filter)
+                    && !app.packageName.toLowerCase(java.util.Locale.ROOT).contains(filter)) continue;
+            if (++shown > 100) { text(managerList, "只显示前 100 个，请用搜索缩小范围。", 13, muted, false); break; }
+            java.util.List<Integer> ids = cloneMap.getOrDefault(app.packageName, java.util.Collections.emptyList());
+            StringBuilder head = new StringBuilder(label).append("\n").append(app.packageName);
+            if (!ids.isEmpty()) head.append("\n已有分身空间：").append(ids);
+            text(managerList, head.toString(), 15, ink, false);
+            LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+            Button create = smallButton("新建分身");
+            create.setOnClickListener(v -> confirmCreate(app, label));
+            row.addView(create, new LinearLayout.LayoutParams(0, -2, 1));
+            for (int id : ids) {
+                Button start = smallButton("启动 " + id);
+                start.setOnClickListener(v -> runMiapp("start " + app.packageName + " " + id, "启动 " + label + " 分身 " + id));
+                row.addView(start, new LinearLayout.LayoutParams(0, -2, 1));
+                Button remove = smallButton("删除 " + id);
+                remove.setOnClickListener(v -> confirmRemove(app, label, id));
+                row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
+            }
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+            rowParams.bottomMargin = dp(12);
+            managerList.addView(row, rowParams);
+        }
+        if (shown == 0) text(managerList, "没有匹配的第三方应用。", 14, muted, false);
+    }
+    private Button smallButton(String label) {
+        Button button = new Button(this); button.setText(label); button.setTextSize(13); button.setAllCaps(false);
+        button.setTextColor(accent); button.setBackgroundTintList(ColorStateList.valueOf(surface));
+        button.setMinHeight(dp(44));
+        return button;
+    }
+    private void confirmCreate(ApplicationInfo app, String label) {
+        java.util.List<Integer> ids = cloneMap.getOrDefault(app.packageName, java.util.Collections.emptyList());
+        int target = -1;
+        for (int id = CloneRegistry.MAX; id >= CloneSlots.MIN_ACTIVE; id--) if (!ids.contains(id)) { target = id; break; }
+        if (target < 0) { toast("这个应用的分身槽位已用完"); return; }
+        final int slot = target;
+        new AlertDialog.Builder(this).setTitle("新建分身")
+            .setMessage("为「" + label + "」在空间 " + slot + " 创建分身？数据与主应用和系统分身 999 完全隔离。")
+            .setPositiveButton("创建", (d, w) -> runMiapp("create " + app.packageName + " " + slot, "创建 " + label + " 分身 " + slot))
+            .setNegativeButton("取消", null).show();
+    }
+    private void confirmRemove(ApplicationInfo app, String label, int id) {
+        new AlertDialog.Builder(this).setTitle("删除分身")
+            .setMessage("删除「" + label + "」在空间 " + id + " 的分身？该分身的全部数据会被清除，不能恢复。系统分身 999 不受影响。")
+            .setPositiveButton("删除", (d, w) -> runMiapp("remove " + app.packageName + " " + id, "删除 " + label + " 分身 " + id))
+            .setNegativeButton("取消", null).show();
+    }
+    private void refreshClones() {
+        runMiapp("instances-all", "读取分身列表");
+    }
+    private void runMiapp(String args, String what) {
+        if (managerBusy) { toast("正在执行，请稍等"); return; }
+        managerBusy = true;
+        managerStatus.setText(what + "…");
+        Thread worker = new Thread(() -> {
+            String output; boolean ok;
+            try {
+                output = su("/data/adb/modules/miapp_xspace/bin/miapp " + args);
+                ok = true;
+            } catch (Exception e) {
+                output = String.valueOf(e.getMessage()); ok = false;
+            }
+            final String result = output; final boolean success = ok;
+            statusHandler.post(() -> {
+                managerBusy = false;
+                if (success && args.equals("instances-all")) {
+                    cloneMap.clear();
+                    int count = 0;
+                    for (String line : result.split("\n")) {
+                        String[] parts = line.trim().split("@");
+                        if (parts.length == 2) {
+                            try {
+                                cloneMap.computeIfAbsent(parts[0], k -> new java.util.ArrayList<>())
+                                        .add(Integer.parseInt(parts[1]));
+                                count++;
+                            } catch (NumberFormatException ignored) {}
+                        }
+                    }
+                    managerStatus.setText("现有模块分身 " + count + " 个。");
+                    renderAppRows();
+                } else if (success) {
+                    managerStatus.setText(what + "完成。正在刷新列表…");
+                    toast(what + "完成");
+                    refreshClones();
+                } else {
+                    managerStatus.setText(what + "失败：\n" + result);
+                    toast(what + "失败，看上方说明");
+                }
+            });
+        }, "MiApp-manager");
+        worker.setDaemon(true); worker.start();
+    }
+    private String su(String command) throws Exception {
+        Process process = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        Thread reader = new Thread(() -> {
+            try (java.io.InputStream in = process.getInputStream()) {
+                byte[] buf = new byte[8192]; int n;
+                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+            } catch (java.io.IOException ignored) {}
+        });
+        reader.start();
+        if (!process.waitFor(180, java.util.concurrent.TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            throw new IllegalStateException("命令超时：" + command);
+        }
+        reader.join();
+        String text = new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8).trim();
+        if (process.exitValue() != 0) throw new IllegalStateException(text.isEmpty() ? "exit " + process.exitValue() : text);
+        return text;
+    }
+    private void toast(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
     }
     private void renderAbout() {
         LinearLayout project = card("关于模块");

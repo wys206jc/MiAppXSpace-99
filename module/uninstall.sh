@@ -1,4 +1,5 @@
 #!/system/bin/sh
-# Users remove the dual-app account and Hook APK before removing this module.
-# Do not automatically delete profiles, their registry, or the APK here.
+# OS1: never delete profiles, the registry, the APK, or the stock dual-app
+# account (999) here. Users remove module clones in the manager first, then
+# disable the module in LSPosed, reboot, and uninstall from Magisk.
 exit 0

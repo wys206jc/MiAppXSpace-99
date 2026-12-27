@@ -99,19 +99,11 @@ final class ModuleHealth {
         if("error".equals(hook.getProperty("state"))||!appIssues(hook).isEmpty())try {
             if(!live(hook,boot))hook=new Properties();
         }catch(Exception ignored){hook=new Properties();}
-        Properties nativeStatus=currentReport(new File(module,"native-boot.status"),boot,null);
-        String nativeState=nativeStatus.getProperty("state",""),nativeDetail=nativeStatus.getProperty("detail","");
-        if(new File(module,"skip_mount").exists()){
-            nativeState="error";nativeDetail="系统库挂载已跳过；查看 system-prepare.log";
-        }
-        File desktopFile=new File("/data/user/0/com.miui.home/files/miapp-native.status");
-        Properties desktop=currentReport(desktopFile,boot,build);
-        String launcher=desktopStatusIssue(desktopFile,desktop);
-        if(nativeState.isEmpty()||"ready".equals(nativeState)) {
-            String overlay=nativeOverlayIssue(module,new File("/system_ext/lib64"));
-            if(!overlay.isEmpty()){nativeState="error";nativeDetail=overlay;}
-        }
-        String message=evaluate(hook,nativeState,nativeDetail,launcher);
+        // OS1 v1 mounts no native libraries and manages no launcher badges;
+        // skip_mount is expected and must not be reported as an error.
+        String message=evaluate(hook,"","","");
+        if(!"ready".equals(hook.getProperty("state"))&&!"error".equals(hook.getProperty("state")))
+            message="等待系统 Hook 就绪（确认 LSPosed 已启用并勾选系统框架后重启）";
         if(new File(module,"disable").exists()||new File(module,"remove").exists())message="已禁用/待卸载：重启后生效";
         writeDescription(module,"["+HealthFiles.clean(message,230)+"] "+DESCRIPTION);
         System.out.println(message);

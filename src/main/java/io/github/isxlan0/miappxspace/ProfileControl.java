@@ -1,23 +1,34 @@
+// OS1 adaptation: root control entry. All clone operations go through the
+// system-server ProfileBackend RPC or direct binder APIs. pm/cmd/am shell
+// commands are never used: on the target device their shell-command fd
+// channel fails with "Failed transaction" from app contexts.
 package io.github.isxlan0.miappxspace;
 
+import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.os.*;
 import java.io.*;
-import java.lang.reflect.*;
-import java.nio.channels.FileLock;
 import java.util.*;
 
 public final class ProfileControl {
-    static final String CMD="/system/bin/cmd";
-    static Object users;
+    static Object users,packages;
     static Object field(Object o,String name)throws Exception{return o.getClass().getField(name).get(o);}
+    static Object service(String name,String type)throws Exception{
+        Object binder=Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,name);
+        return Class.forName(type+"$Stub").getMethod("asInterface",IBinder.class).invoke(null,binder);
+    }
     static Object info(int id)throws Exception{
-        if(users==null){
-            Object binder=Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,"user");
-            users=Class.forName("android.os.IUserManager$Stub").getMethod("asInterface",IBinder.class).invoke(null,binder);
-        }
+        if(users==null)users=service("user","android.os.IUserManager");
         return Reflect.call(users,"getUserInfo",id);
     }
+    static boolean installed(String pkg,int id)throws Exception{
+        if(packages==null)packages=service("package","android.content.pm.IPackageManager");
+        ApplicationInfo app=(ApplicationInfo)Reflect.call(packages,"getApplicationInfo",pkg,0L,id);
+        return app!=null&&(app.flags&ApplicationInfo.FLAG_INSTALLED)!=0;
+    }
     static int id(String arg){int id=Integer.parseInt(arg);if(id<CloneRegistry.MIN||id>999)throw new IllegalArgumentException("Use CLONE profile ID 900..999");return id;}
+    static void pkg(String name){if(!Registry.PACKAGE.matcher(name).matches())throw new IllegalArgumentException("Invalid package name");}
     static void ready()throws Exception{
         if(!Control.ready())throw new IllegalStateException("System Hook not active; enable System Framework (system) scope and reboot");
         Properties s=new Properties();try(FileInputStream in=new FileInputStream(new File(Registry.DIR,"hook.status"))){s.load(in);}
@@ -32,118 +43,91 @@ public final class ProfileControl {
         }
         return user;
     }
-    static boolean installed(String pkg,int id)throws Exception{
-        for(String line:Control.run(CMD,"package","list","packages","--user",Integer.toString(id),pkg).split("\n"))if(line.trim().equals("package:"+pkg))return true;return false;
-    }
-    static void pkg(String name){if(!Registry.PACKAGE.matcher(name).matches())throw new IllegalArgumentException("Invalid package name");}
-    static void boot(int id)throws Exception{
-        if(info(id)==null)throw new IllegalStateException("Profile not found: "+id);
-        ProfileStartup.boot(ProfileBackend.service("activity","android.app.IActivityManager"),users,id);
-        System.out.println("XSpace "+id+" ready: unlocked and visible on owner display");
-    }
-    static void space(int id,Properties p)throws Exception{
-        ready();if(id==CloneSlots.STOCK||!CloneSlots.allowed(id))throw new IllegalArgumentException("新增空间只允许 998.."+CloneSlots.MIN_ACTIVE+"；999 由系统双开服务创建。");
-        if(info(id)!=null){verify(id,p,true);System.out.println("Existing owned CLONE profile "+id);return;}
-        String token=UUID.randomUUID().toString();p.setProperty("space."+id,"pending:"+token);p.setProperty("pending."+id,token);CloneRegistry.write(p);
-        try{
-            String result=Control.run(CMD,"package","create-user","--profileOf","0","--user-type",CloneRegistry.TYPE,CloneRegistry.name(id));
-            if(!result.matches("(?s).*Success: created user id "+id+"\\b.*"))throw new IOException("Unexpected profile result: "+result);
-            Object user=verify(id,p,false);p.setProperty("space."+id,field(user,"serialNumber").toString());p.remove("pending."+id);CloneRegistry.write(p);
-            System.out.println("Created native XSpace CLONE profile "+id+", serial="+field(user,"serialNumber"));
-            boot(id);
-        }catch(Exception e){
-            if(info(id)==null){p.remove("space."+id);p.remove("pending."+id);CloneRegistry.write(p);}
-            else System.err.println("Creation interrupted; profile registry retained. Use recover "+id+" after inspecting it.");
-            throw e;
-        }
-    }
-    static void recover(int id,Properties p)throws Exception{
-        if(id==999||!p.containsKey("pending."+id))throw new IllegalArgumentException("No module creation pending for this ID");
-        Object u=verify(id,p,false);if(!CloneRegistry.name(id).equals(field(u,"name")))throw new IllegalStateException("Profile name mismatch");
-        p.setProperty("space."+id,field(u,"serialNumber").toString());p.remove("pending."+id);CloneRegistry.write(p);System.out.println("Recovered "+id);
-    }
-    static void create(String packageName,int id,Properties p)throws Exception{
-        pkg(packageName);ready();if(!installed(packageName,0))throw new IllegalStateException("Original app must be installed in owner 0");
-        ArrayList<Integer> existing=new ArrayList<>();
-        for(int other=CloneRegistry.MAX;other>=CloneRegistry.MIN;other--)if(CloneRegistry.extra(other,p)&&info(other)!=null&&installed(packageName,other))existing.add(other);
-        int[] moduleIds=new int[existing.size()];for(int i=0;i<moduleIds.length;i++)moduleIds[i]=existing.get(i);
-        if(id!=CloneSlots.STOCK)CloneSlots.requireCreate(moduleIds,id);
-        if(info(id)!=null&&installed(packageName,id))throw new IllegalStateException("App already installed in this profile; existing installations are not adopted");
-        if(id==999){
-            System.out.println(Control.run("/system/bin/am","start","-W","--user","0","-n","com.miui.securitycore/"+NativePages.DETAIL,"--es","package_name",packageName,"--ez",NativePages.STOCK,"true"));
-            boolean complete=false;
-            for(int attempt=0;attempt<350;attempt++){
-                Object stock=info(999);
-                if(stock!=null&&!Boolean.TRUE.equals(field(stock,"partial"))&&installed(packageName,999)&&Boolean.TRUE.equals(Reflect.call(users,"isUserUnlocked",999))){verify(999,p,false);complete=true;break;}
-                SystemClock.sleep(100);
-            }
-            if(!complete)throw new IllegalStateException("系统分身未创建成功，请查看系统页面提示和日志。");
-            System.out.println("系统分身创建成功："+packageName+" user=999 (应用2)");return;
-        }
-        if(id!=999&&info(id)==null)space(id,p);verify(id,p,id!=999);boot(id);
-        Object binder=Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,"package");
-        Object pm=Class.forName("android.content.pm.IPackageManager$Stub").getMethod("asInterface",IBinder.class).invoke(null,binder);
-        // Match SecurityCore's native install flags and INSTALL_REASON_USER (4), preventing boot cleanup.
-        Object result=Reflect.call(pm,"installExistingPackageAsUser",packageName,id,4210688,4,null);
-        if(!Integer.valueOf(1).equals(result)||!installed(packageName,id))throw new IOException("Native install failed: "+result);
-        Object u=info(id);p.setProperty("app."+id+"."+packageName,field(u,"serialNumber").toString());CloneRegistry.write(p);
-        System.out.println("Native installExistingPackageAsUser succeeded: "+packageName+" user="+id+" reason=4");System.out.println(Control.run(CMD,"package","list","packages","-U","--user",Integer.toString(id),packageName));
-    }
-    static void remove(String packageName,int id,Properties p)throws Exception{
-        pkg(packageName);Object u=verify(id,p,id!=999);String key="app."+id+"."+packageName;
-        if(!field(u,"serialNumber").toString().equals(p.getProperty(key)))throw new IllegalStateException("App installation not owned by this module; refusing removal");
-        if(installed(packageName,id))System.out.println(Control.run(CMD,"package","uninstall","--user",Integer.toString(id),packageName));
-        if(installed(packageName,id))throw new IOException("App remains installed");p.remove(key);CloneRegistry.write(p);
-        LauncherCleanup.repair(true);
-    }
-    static void removeSpace(int id,Properties p)throws Exception{
-        if(id==999)throw new IllegalArgumentException("Never removes the stock profile 999");
-        if(!p.getProperty("space."+id,"").matches("[0-9]+"))throw new IllegalStateException("No completed module-owned profile record");
-        if(info(id)!=null){
-            verify(id,p,true);
-            System.out.println(Control.run(CMD,"package","remove-user","--wait",Integer.toString(id)));
-            // The shell's removal callback precedes asynchronous user-state cleanup on this ROM.
-            for(int attempts=0;attempts<80&&info(id)!=null;attempts++)SystemClock.sleep(250);
-            if(info(id)!=null)throw new IOException("Profile cleanup still pending; registry retained, retry remove-space later");
-        }
-        p.remove("space."+id);p.remove("pending."+id);
-        for(String k:new HashSet<>(p.stringPropertyNames()))if(k.startsWith("app."+id+"."))p.remove(k);CloneRegistry.write(p);
-        LauncherCleanup.repair(true);
+    static void launch(String packageName,int id)throws Exception{
+        if(packages==null)packages=service("package","android.content.pm.IPackageManager");
+        Intent query=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(packageName);
+        Object slice=Reflect.call(packages,"queryIntentActivities",query,null,0L,id);
+        List<?> resolved=(List<?>)Reflect.call(slice,"getList");
+        if(resolved==null||resolved.isEmpty())throw new IllegalStateException("No launcher activity for "+packageName+" in user "+id);
+        Object activityInfo=field(resolved.get(0),"activityInfo");
+        ComponentName component=new ComponentName((String)field(activityInfo,"packageName"),(String)field(activityInfo,"name"));
+        Intent intent=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Object thread=Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
+        Object context=Reflect.call(thread,"getSystemContext");
+        Reflect.call(context,"startActivityAsUser",intent,new UserHandle(id));
+        System.out.println("Launched "+component.flattenToShortString()+" as user "+id);
     }
     public static void main(String[] a){
         try{
             if(android.os.Process.myUid()!=0)throw new SecurityException("Root required");
             if(a.length==2&&a[0].equals("health")){ModuleHealth.update(new File(a[1]));System.exit(0);return;}
-            if(a.length==0||a[0].equals("help")){System.out.println("MiApp XSpace "+BuildConfig.VERSION_NAME+"\nstatus | list | create-space ID | create PACKAGE ID | start PACKAGE ID | remove PACKAGE ID | remove-space ID | recover ID | boot-spaces | reset-plan | remove-all | launcher-plan | repair-launcher\n系统分身 999（应用2）；应用分身 998.."+CloneSlots.MIN_ACTIVE+"（应用3.."+(CloneSlots.MAX_CLONES+1)+"，共 "+CloneSlots.MAX_MODULE_CLONES+" 个模块槽位）。删除会清除对应数据。");return;}
-            if(a[0].equals("status")){System.out.println("System hook active: "+Control.ready());try{ready();System.out.println("Mode: native-clone-profiles");}catch(Exception e){System.out.println(e.getMessage());}System.out.println(Control.run(CMD,"user","list","-v","--all"));return;}
-            if(a[0].equals("list")){Properties p=CloneRegistry.read();for(String k:new TreeSet<>(p.stringPropertyNames()))System.out.println(k+"="+p.getProperty(k));return;}
-            if(a[0].equals("refresh-titles")){LauncherTitles.refresh();return;}
-            Registry.DIR.mkdirs();
-            try(FileOutputStream f=new FileOutputStream(new File(Registry.DIR,"profile-control.lock"),true);FileLock l=f.getChannel().lock()){
-                Properties p=CloneRegistry.read();String cmd=a[0];
-                if(cmd.equals("launcher-plan"))LauncherCleanup.repair(false);
-                else if(cmd.equals("repair-launcher"))LauncherCleanup.repair(true);
-                else if(cmd.equals("create-space"))space(id(a[1]),p);
-                else if(cmd.equals("create"))create(a[1],id(a[2]),p);
-                else if(cmd.equals("remove"))remove(a[1],id(a[2]),p);
-                else if(cmd.equals("remove-space"))removeSpace(id(a[1]),p);
-                else if(cmd.equals("recover"))recover(id(a[1]),p);
-                else if(cmd.equals("start")){
-                    pkg(a[1]);int id=id(a[2]);verify(id,p,id!=999);if(!installed(a[1],id))throw new IllegalStateException("App not installed");boot(id);
-                    String resolved=Control.run(CMD,"package","resolve-activity","--brief","--user",Integer.toString(id),"-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-p",a[1]);
-                    String component=null;for(String line:resolved.split("\n"))if(line.startsWith(a[1]+"/"))component=line.trim();
-                    if(component==null)throw new IllegalStateException("No launcher: "+resolved);
-                    System.out.println(Control.run("/system/bin/am","start","-W","--user",Integer.toString(id),"-n",component));
-                }else if(cmd.equals("boot-spaces")){
-                    for(String k:new TreeSet<>(p.stringPropertyNames()))if(k.startsWith("space."))try{int id=id(k.substring(6));verify(id,p,true);boot(id);}catch(Exception e){System.err.println(k+": "+e);}
-                }else if(cmd.equals("reset-plan")){System.out.println(Arrays.toString(ProfileReset.plan(p)));
-                }else if(cmd.equals("remove-module-spaces")){
-                    for(String k:new TreeSet<>(p.stringPropertyNames()))if(k.startsWith("space."))removeSpace(id(k.substring(6)),p);
-                }else if(cmd.equals("remove-all")){
-                    ProfileReset.remove(p);
-                    LauncherCleanup.repair(true);
-                }else throw new IllegalArgumentException("Unknown command or wrong arguments; use help");
+            if(a.length==0||a[0].equals("help")){System.out.println("MiApp XSpace "+BuildConfig.VERSION_NAME+" (OS1)\nstatus | list | instances-all | create-space ID | create PACKAGE ID | start PACKAGE ID | remove PACKAGE ID | remove-space ID | recover ID | boot-spaces\n系统分身 999 由系统双开管理，本工具不创建/删除 999；模块槽位 998.."+CloneSlots.MIN_ACTIVE+"（共 "+CloneSlots.MAX_MODULE_CLONES+" 个）。删除会清除对应分身数据。");return;}
+            if(a[0].equals("status")){
+                System.out.println("System hook active: "+Control.ready());
+                try{ready();System.out.println("Mode: native-clone-profiles");}catch(Exception e){System.out.println(e.getMessage());}
+                Properties p=CloneRegistry.read();
+                for(int id=CloneRegistry.MAX;id>=CloneRegistry.MIN;id--)if(CloneRegistry.extra(id,p)){
+                    Object u=info(id);
+                    System.out.println("space "+id+": "+(u==null?"missing":"serial="+field(u,"serialNumber")+" partial="+field(u,"partial")));
+                }
+                Object stock=info(999);
+                System.out.println("stock 999: "+(stock==null?"not created":"present (managed by system dual-app, untouched)"));
+                return;
             }
+            if(a[0].equals("list")){Properties p=CloneRegistry.read();for(String k:new TreeSet<>(p.stringPropertyNames()))System.out.println(k+"="+p.getProperty(k));return;}
+            if(a[0].equals("refresh-titles")||a[0].equals("launcher-plan")||a[0].equals("repair-launcher")){
+                System.out.println("OS1 v1: launcher titles/badges are not managed; nothing to do.");return;
+            }
+            Registry.DIR.mkdirs();
+            String cmd=a[0];
+            if(cmd.equals("instances-all")){
+                ready();
+                Bundle result=ProfileRpc.call("all-instances",null,-1);
+                String[] entries=result.getStringArray("entries");
+                if(entries!=null)for(String entry:entries)System.out.println(entry);
+            }else if(cmd.equals("create-space")){
+                ready();int id=id(a[1]);
+                Bundle result=ProfileRpc.call("create-space",null,id);
+                System.out.println("Created/verified native XSpace CLONE profile "+result.getInt("user"));
+            }else if(cmd.equals("create")){
+                pkg(a[1]);int id=id(a[2]);ready();
+                if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 由系统双开管理，请在系统双开里创建；本工具只创建模块槽位。");
+                Bundle result=ProfileRpc.call("add",a[1],id);
+                System.out.println("Clone created: "+a[1]+" user="+result.getInt("user"));
+            }else if(cmd.equals("remove")){
+                pkg(a[1]);int id=id(a[2]);ready();
+                if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 由系统双开管理，本工具不删除。");
+                ProfileRpc.call("remove",a[1],id);
+                System.out.println("Clone removed: "+a[1]+" user="+id);
+            }else if(cmd.equals("remove-space")){
+                int id=id(a[1]);ready();
+                if(id==CloneSlots.STOCK)throw new IllegalArgumentException("Never removes the stock profile 999");
+                ProfileRpc.call("remove-space",null,id);
+                System.out.println("Space removed: "+id);
+            }else if(cmd.equals("recover")){
+                int id=id(a[1]);Properties p=CloneRegistry.read();
+                if(id==999||!p.containsKey("pending."+id))throw new IllegalArgumentException("No module creation pending for this ID");
+                Object u=verify(id,p,false);
+                if(!CloneRegistry.name(id).equals(field(u,"name")))throw new IllegalStateException("Profile name mismatch");
+                p.setProperty("space."+id,field(u,"serialNumber").toString());p.remove("pending."+id);CloneRegistry.write(p);
+                System.out.println("Recovered "+id);
+            }else if(cmd.equals("start")){
+                pkg(a[1]);int id=id(a[2]);ready();
+                if(id==CloneSlots.STOCK){
+                    if(!installed(a[1],id))throw new IllegalStateException("App not installed in stock clone 999");
+                }else{
+                    ProfileRpc.call("start",a[1],id);
+                }
+                launch(a[1],id);
+            }else if(cmd.equals("boot-spaces")){
+                Properties p=CloneRegistry.read();
+                for(String k:new TreeSet<>(p.stringPropertyNames()))if(k.startsWith("space.")){
+                    int id=id(k.substring(6));
+                    try{verify(id,p,true);ProfileRpc.call("boot",null,id);System.out.println("booted "+id);}
+                    catch(Exception e){System.err.println(k+": "+e);}
+                }
+            }else throw new IllegalArgumentException("Unknown command or wrong arguments; use help");
         }catch(Throwable e){e.printStackTrace(System.err);System.exit(1);}
     }
 }

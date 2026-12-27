@@ -1,4 +1,9 @@
-"""Local Android/KSU package build; no Gradle or target-app APK repacking."""
+"""OS1 (HyperOS 1.0 / Android 13) package build; no Gradle, no native overlay.
+
+Compiles against android-33 so any SDK 34+ API reference fails the build.
+Feature sources skipped in the OS1 first version are excluded from javac;
+they remain in the tree for the OS4 line.
+"""
 from pathlib import Path
 import hashlib, os, re, shutil, subprocess, sys, zipfile
 import xml.etree.ElementTree as ET
@@ -7,8 +12,22 @@ from prepare_dependencies import prepare
 
 ROOT = Path(__file__).resolve().parent
 SDK = Path(os.environ.get('ANDROID_SDK_ROOT') or os.environ.get('ANDROID_HOME') or str(Path(os.environ.get('LOCALAPPDATA', Path.home()/'AppData/Local'))/'Android/Sdk'))
-TOOLS = SDK / 'build-tools/37.0.0'
-ANDROID = SDK / 'platforms/android-37.0/android.jar'
+TOOLS = SDK / 'build-tools/34.0.0'
+ANDROID = SDK / 'platforms/android-33/android.jar'
+# OS1 v1 skips these features; excluding them also keeps SDK 34+ API
+# references out of the Android 13 compile.
+EXCLUDED_SOURCES = {
+    'AccountResetUi.java', 'BindingCache.java', 'CallingRelations.java',
+    'DexModel.java', 'DisplayHooks.java', 'JavaBindings.java',
+    'JavaPrepare.java', 'LauncherCleanup.java', 'LauncherCleanupPolicy.java',
+    'LauncherTitles.java', 'ManagementHooks.java', 'ManagementIntent.java',
+    'ManagementRouting.java', 'NativePages.java', 'NativePatterns.java',
+    'NativePrepare.java', 'NotificationHooks.java',
+    'NotificationPolicyAccess.java', 'PermissionSettingsHooks.java',
+    'ProfileReset.java', 'ResolverDefaults.java', 'ResourceTable.java',
+    'ReturnRouteTokens.java', 'RootProvider.java', 'RoutingIdentity.java',
+    'SecurityUi.java', 'StockClone.java',
+}
 BUILD = ROOT / 'build'
 DIST = ROOT / 'dist'
 
@@ -74,7 +93,7 @@ def build_apk(source, name):
                       '    static final String VERSION_NAME = "'+version+'";\n'
                       '    static final int VERSION_CODE = '+str(int(code))+';\n'
                       '    static final String BUILD_ID = "'+build_id+'";\n}\n', encoding='utf-8')
-    java=sorted((source/'java').rglob('*.java'))+[config]
+    java=sorted(p for p in (source/'java').rglob('*.java') if p.name not in EXCLUDED_SOURCES)+[config]
     run('javac','-J-Duser.language=en','-encoding','UTF-8','--release','17','-cp',os.pathsep.join(str(p) for p in [ANDROID,*dependencies.values()]),'-d',classes,*java)
     # A single JAR avoids cmd.exe's command-line limit in deeper Windows checkouts.
     compiled=BUILD/(name+'-classes.jar')
@@ -87,7 +106,7 @@ def build_apk(source, name):
     link=['link','-I',ANDROID,'--manifest',manifest,'-o',BUILD/(name+'-unsigned.apk')]
     if (source/'res').is_dir():
         resources=BUILD/(name+'-resources.zip'); run(TOOLS/'aapt2.exe','compile','--dir',source/'res','-o',resources); link.append(resources)
-    if (source/'assets').is_dir():link+=['-A',source/'assets']
+    # OS1 v1 uses no dynamic pattern assets; do not ship them.
     run(TOOLS/'aapt2.exe',*link)
     with zipfile.ZipFile(BUILD/(name+'-unsigned.apk'),'a',zipfile.ZIP_DEFLATED) as z:
         for p in dex.glob('*.dex'):z.write(p,p.name)
@@ -107,7 +126,7 @@ def main():
     signing_key()  # Fail before compiling if CI signing Secrets are missing.
     BUILD.mkdir(exist_ok=True);DIST.mkdir(exist_ok=True)
     (BUILD/'build-id').write_text(source_build_id(),encoding='ascii')
-    run(sys.executable,ROOT/'build_native.py')
+    # OS1 has no libhyper_os_* libraries: no native build, no system overlay.
     bridge=build_apk(ROOT/'src/main','bridge')
     archive=DIST/('MiAppXSpace-'+version+'.zip')
     with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
@@ -116,6 +135,11 @@ def main():
             # Originals are extracted from the target ROM at install time. The
             # Ignore leftovers from older checkouts as well as local install tests.
             if path.name in ('libmiapp_security_original.so','libmiapp_bundle_original.so','libmiapp_bundle_private_orig.so'):continue
+            # OS1 package: no native preparation, no system overlay, no
+            # leftover native binaries from an OS4 checkout.
+            if path.name in ('prepare-native.sh','prepare-system'):continue
+            if path.relative_to(ROOT/'module').parts[0] in ('system','.native-templates','.native-prepare'):continue
+            if path.suffix == '.so':continue
             data=path.read_bytes()
             if path.relative_to(ROOT/'module').as_posix() == 'module.prop':
                 data=render_module_prop(path.read_text(encoding='utf-8'), read_releases(ROOT/'CHANGELOG.md')[0]).encode('utf-8')

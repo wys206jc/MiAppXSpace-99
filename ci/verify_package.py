@@ -26,16 +26,25 @@ def verify():
     release = read_releases()[0]
     archive = ROOT / 'dist' / release.archive_name
     apk = ROOT / 'dist/bridge.apk'
-    required = {'module.prop', 'bridge.apk', 'customize.sh', 'prepare-native.sh', 'post-fs-data.sh', 'service.sh', 'bin/prepare-system',
-                'action.sh', 'uninstall.sh', 'upgrade.sh', 'install-diagnostics.sh', 'status-description.sh', 'build-id', 'bin/miapp',
-                'system/system_ext/lib64/libhyper_os_security_public.so',
-                'system/system_ext/lib64/libhyper_os_bundle_public.so',
-                'system/system_ext/lib64/libhyper_os_bundle_private.dylib.so'}
+    # OS1 package: no native overlay, no prepare-native, skip_mount shipped.
+    required = {'module.prop', 'bridge.apk', 'customize.sh', 'post-fs-data.sh', 'service.sh',
+                'action.sh', 'uninstall.sh', 'upgrade.sh', 'install-diagnostics.sh', 'status-description.sh',
+                'build-id', 'bin/miapp', 'skip_mount'}
     with zipfile.ZipFile(archive) as package:
         check(package.testzip() is None, 'Corrupt module ZIP')
         names = package.namelist()
         check(len(names) == len(set(names)), 'Duplicate ZIP entries')
         check(required <= set(names), 'Missing module files or unexpected enclosing directory')
+        check(not any(n.startswith('system/') or n.endswith('.so') or n in ('prepare-native.sh', 'bin/prepare-system')
+                      for n in names), 'OS1 package must not contain a native overlay')
+        customize = package.read('customize.sh').decode('utf-8')
+        for gate in ('"$API" = 33', 'cmi', 'V816.0.9.0.TJACNXM'):
+            check(gate in customize, f'Installer gate missing: {gate}')
+        check('删除双开账户' not in customize.replace('不要删除双开账户', ''),
+              'Installer must not instruct deleting the dual-app account')
+        post_fs = package.read('post-fs-data.sh').decode('utf-8')
+        check('.boot-pending' in post_fs and 'skip_mount' in post_fs,
+              'Boot watchdog / skip_mount missing in post-fs-data.sh')
         check(package.read('bridge.apk') == apk.read_bytes(), 'ZIP contains a different APK')
         props = dict(line.split('=', 1) for line in package.read('module.prop').decode('utf-8').splitlines()
                      if '=' in line and not line.lstrip().startswith('#'))
@@ -74,6 +83,7 @@ def verify():
     package_name = build.release_metadata()[2]
     check(f"name='{package_name}'" in badging and f"versionCode='{release.version_code}'" in badging
           and f"versionName='{release.version}'" in badging, 'APK version or package mismatch')
+    check("targetSdkVersion:'33'" in badging, 'OS1 APK must target SDK 33')
     classes = ROOT / 'build/bridge-classes'
     config = output('javap', '-constants', '-classpath', classes, package_name + '.BuildConfig')
     check(f'VERSION_NAME = "{release.version}"' in config

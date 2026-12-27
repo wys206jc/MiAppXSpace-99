@@ -1,18 +1,17 @@
 #!/system/bin/sh
+# OS1: no native overlay is ever mounted. Boot watchdog: service.sh removes
+# .boot-pending only after sys.boot_completed=1. If the marker is still here
+# at post-fs-data, the previous boot never completed, so disable the module
+# for this boot instead of risking a boot loop. Re-enable in Magisk manually.
 MODDIR=${0%/*}
-. "$MODDIR/status-description.sh"
-miapp_description "✓ 正常运行中"
-miapp_native_status starting "正在检查当前 ROM 系统库"
-# Disable mounting until the current ROM generation has been verified. This also
-# protects the next boot when a previous refresh was interrupted.
-touch "$MODDIR/skip_mount" || exit 1
-if /system/bin/timeout -k 2 20 /system/bin/unshare -m /system/bin/sh \
-    "$MODDIR/prepare-native.sh" "$MODDIR" > "$MODDIR/system-prepare.log" 2>&1; then
-  rm -f "$MODDIR/skip_mount"
-  miapp_native_status ready "系统库准备完成"
-else
-  result=$?
-  echo "FAIL: pre-mount system preparation exited with code $result; native overlay skipped" >> "$MODDIR/system-prepare.log"
-  miapp_native_status error "系统库检查失败（退出码 $result），查看 system-prepare.log"
-  miapp_description "系统库适配失败：退出码 $result，查看 system-prepare.log"
+touch "$MODDIR/skip_mount" 2>/dev/null
+if [ -f "$MODDIR/.boot-pending" ]; then
+  previous=$(cat "$MODDIR/.boot-pending" 2>/dev/null)
+  current=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+  if [ -n "$previous" ] && [ "$previous" != "$current" ]; then
+    touch "$MODDIR/disable"
+    echo "$(date '+%Y-%m-%d %H:%M:%S') watchdog: previous boot ($previous) did not complete; module disabled for safety" >> "$MODDIR/watchdog.log"
+  fi
 fi
+cat /proc/sys/kernel/random/boot_id > "$MODDIR/.boot-pending" 2>/dev/null
+exit 0

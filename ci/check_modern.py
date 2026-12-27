@@ -15,9 +15,11 @@ def main():
     classes=output/'classes'
     classes.mkdir(parents=True,exist_ok=True)
     cp=os.pathsep.join(str(p) for p in (ROOT/'build/bridge-classes',deps['api'],build.ANDROID,classes))
+    # OS1 branch: routing/root-provider suites target OS4-only classes that
+    # are excluded from this build; hook semantics and health still run.
     subprocess.run(['javac','--release','17','-encoding','UTF-8','-cp',cp,'-d',str(classes),
-                    *[str(ROOT/'ci'/name) for name in ('ModernHookTest.java','HealthStateTest.java','RootProviderTest.java','ActivationStatusTest.java','SystemHookInstallTest.java','CloneRoutingTest.java','CloneRoutingDeviceTest.java')]],check=True)
-    for test in ('ModernHookTest','HealthStateTest','ActivationStatusTest','CloneRoutingTest'):
+                    *[str(ROOT/'ci'/name) for name in ('ModernHookTest.java','HealthStateTest.java','ActivationStatusTest.java')]],check=True)
+    for test in ('ModernHookTest','HealthStateTest','ActivationStatusTest'):
         subprocess.run(['java','-cp',cp,'io.github.isxlan0.miappxspace.'+test,str(output)],check=True)
 
 if __name__=='__main__':main()

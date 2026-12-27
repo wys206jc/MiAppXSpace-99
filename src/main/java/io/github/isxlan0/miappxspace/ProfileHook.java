@@ -64,36 +64,34 @@ public final class ProfileHook extends io.github.libxposed.api.XposedModule {
     }
     private void handleLoadPackage(PackageContext p)throws Throwable{
         if("android".equals(p.packageName)||"com.miui.home".equals(p.packageName)||"com.miui.securitycore".equals(p.packageName)||"com.miui.securitycenter".equals(p.packageName)||"com.android.systemui".equals(p.packageName)||"com.android.settings".equals(p.packageName))logEnvironment(p);
-        if(Build.VERSION.SDK_INT!=37){
-            throw new IllegalStateException("Unsupported Android SDK: "+Build.VERSION.SDK_INT+" (requires 37)");
+        // OS1 test build: exactly one verified device/ROM. Anything else is
+        // refused before any hook is installed (fail-closed rollback in load()).
+        if(Build.VERSION.SDK_INT!=33||!"cmi".equals(Build.DEVICE)
+                ||Build.FINGERPRINT==null||!Build.FINGERPRINT.contains("V816.0.9.0.TJACNXM")){
+            throw new IllegalStateException("Unsupported device/ROM for OS1 build: device="+Build.DEVICE
+                    +" SDK="+Build.VERSION.SDK_INT+" fingerprint="+Build.FINGERPRINT);
         }
         if(!"android".equals(p.packageName)){
             if("com.miui.home".equals(p.packageName)||"com.miui.securitycore".equals(p.packageName)||"com.miui.securitycenter".equals(p.packageName)||"com.android.systemui".equals(p.packageName)||"com.android.settings".equals(p.packageName)){
-                if("com.miui.securitycore".equals(p.packageName))try{JavaBindings.prepare(p.appInfo,p.classLoader);}
-                catch(Exception error){logRefusal("Java adaptation refused",error);throw error;}
+                // OS1 v1 skips SecurityUi/ManagementHooks/NotificationHooks/
+                // PermissionSettingsHooks; only the verified identity hook runs.
                 ClientHook.install(p);
-                if("com.miui.securitycore".equals(p.packageName))SecurityUi.install(p.classLoader);
-                if("com.miui.securitycenter".equals(p.packageName))try{ManagementHooks.install(p.appInfo,p.classLoader);}
-                catch(Exception error){logRefusal("App management adaptation refused",error);throw error;}
-                if("com.android.settings".equals(p.packageName)){
-                    NotificationHooks.install(p.classLoader);PermissionSettingsHooks.install(p.classLoader);
-                }
             }
             return;
         }
         // API 102 identifies this process through its lifecycle. LSPosed reports
         // its name as "system"; legacy process-name filters skip every hook here.
         if(!systemServer)throw new IllegalStateException("System hooks require the system-server lifecycle");
+        Class<?> ums=HookReflect.findClass("com.android.server.pm.UserManagerService",p.classLoader);
         final java.lang.reflect.Method creation;
         try{
-            Properties framework=new Properties();
-            JavaPrepare.framework(new File("/system"),new File("/system_ext"),JavaPrepare.patterns(),framework);
-            String descriptor=JavaPrepare.required(framework,"framework.binding."+JavaPrepare.CREATE_USER);
-            creation=(java.lang.reflect.Method)JavaBindings.resolve("M:"+descriptor,p.classLoader);
-            Hooks.log(TAG+": Verified user creation method: "+descriptor);
+            // OS1: exact signature verified from this ROM's services.jar.
+            // No dynamic pattern binding; a mismatch aborts the whole group.
+            creation=HookReflect.findMethodExact(ums,"createUserInternalUnchecked",
+                    String.class,String.class,int.class,int.class,boolean.class,String[].class,Object.class);
+            Hooks.log(TAG+": Verified OS1 user creation method: "+creation);
         }
         catch(Exception error){logRefusal("Framework adaptation refused",error);throw error;}
-        Class<?> ums=HookReflect.findClass("com.android.server.pm.UserManagerService",p.classLoader);
         Class<?> details=HookReflect.findClass("com.android.server.pm.UserTypeDetails",p.classLoader);
         Class<?> xspace=HookReflect.findClass("miui.securityspace.XSpaceUserHandle",p.classLoader);
         // The stock SecurityCore selector uses the first XSpace entry; preserve its 999 target.
@@ -110,7 +108,8 @@ public final class ProfileHook extends io.github.libxposed.api.XposedModule {
         }).isEmpty())throw new IllegalStateException("Profile query method missing");
         HookCallback quota=new HookCallback(){
             @Override protected void afterHookedMethod(Param m)throws Throwable{
-                if(CloneRegistry.TYPE.equals(Reflect.call(m.thisObject,"getName"))){
+                // OS1 UserTypeDetails has no getName(); the type name is mName.
+                if(CloneRegistry.TYPE.equals(HookReflect.getObjectField(m.thisObject,"mName"))){
                     // Existing legacy spaces remain usable without consuming the three new slots.
                     int legacy=0;Properties p=CloneRegistry.read();
                     for(int id=CloneRegistry.MIN;id<CloneSlots.MIN_ACTIVE;id++)if(CloneRegistry.extra(id,p)){
@@ -167,30 +166,27 @@ public final class ProfileHook extends io.github.libxposed.api.XposedModule {
                 if(ProfileRouting.crossUser(from,to))m.setResult(true);
             }
         });
-        Class<?> manager=HookReflect.findClass("com.miui.server.xspace.XSpaceManagerServiceImpl",p.classLoader);
-        HookReflect.findMethodExact(manager,"resolveActivity",android.content.Intent.class,
-            HookReflect.findClass("com.android.server.wm.ActivityTaskSupervisor",p.classLoader),String.class,int.class,
-            HookReflect.findClass("android.app.ProfilerInfo",p.classLoader),int.class,int.class,int.class);
+        // OS1 manager class and exact routing signatures, verified from
+        // this ROM's services.jar. DisplayHooks/ManagementRouting/
+        // RoutingIdentity are skipped in v1; getUserTypeCount does not
+        // exist on OS1 and is not hooked.
+        Class<?> manager=HookReflect.findClass("com.miui.server.xspace.XSpaceManagerServiceStub",p.classLoader);
+        java.lang.reflect.Method checkControl=HookReflect.findMethodExact(manager,"checkXSpaceControl",
+            android.content.Context.class,android.content.pm.ActivityInfo.class,android.content.Intent.class,
+            boolean.class,int.class,int.class,String.class,int.class,
+            HookReflect.findClass("com.android.server.wm.SafeActivityOptions",p.classLoader));
+        java.lang.reflect.Method resolveIntent=HookReflect.findMethodExact(manager,"resolveXSpaceIntent",
+            android.content.pm.ActivityInfo.class,android.content.Intent.class,
+            HookReflect.findClass("com.android.server.wm.ActivityTaskSupervisor",p.classLoader),
+            HookReflect.findClass("android.app.ProfilerInfo",p.classLoader),
+            String.class,int.class,int.class,String.class,int.class);
         ProfileBackend.install(p.classLoader);
-        DisplayHooks.install(p.classLoader);
-        ManagementRouting.install(p.classLoader);
-        RoutingIdentity.install(p.classLoader);
-        // Extend the existing MIUI resolver using actual installed native instances.
-        if(Hooks.hookAllMethods(manager,"checkXSpaceControl",new HookCallback(){
-            @Override protected void beforeHookedMethod(Param m)throws Throwable{
-                ProfileRouting.check(m);
-            }
-        }).isEmpty())throw new IllegalStateException("XSpace launch control missing");
-        if(Hooks.hookAllMethods(manager,"resolveXSpaceIntent",new HookCallback(){
-            @Override protected void beforeHookedMethod(Param m)throws Throwable{
-                ProfileRouting.resolve(m);
-            }
-        }).isEmpty())throw new IllegalStateException("XSpace intent resolver missing");
-        Hooks.hookAllMethods(manager,"getUserTypeCount",new HookCallback(){
-            @Override protected void afterHookedMethod(Param m){
-                int count=(Integer)m.getResult();for(int id:(int[])m.args[0])if(extra(id))count--;m.setResult(count);
-            }
+        Hooks.hookMethod(checkControl,new HookCallback(){
+            @Override protected void beforeHookedMethod(Param m){ProfileRouting.check(m);}
         });
-        Hooks.log(TAG+": native CLONE hooks ready pid="+Process.myPid());
+        Hooks.hookMethod(resolveIntent,new HookCallback(){
+            @Override protected void beforeHookedMethod(Param m){ProfileRouting.resolve(m);}
+        });
+        Hooks.log(TAG+": OS1 native CLONE hooks ready pid="+Process.myPid());
     }
 }

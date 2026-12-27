@@ -88,22 +88,16 @@ final class ProfileBackend {
                     data.enforceInterface(ProfileRpc.TOKEN);
                     String op=data.readString(),pkg=data.readString();int id=data.readInt();data.enforceNoDataAvail();
                     boolean readonly="spaces".equals(op);
-                    boolean notificationPolicy=NotificationPolicyAccess.operation(op);
-                    if(notificationPolicy){
-                        if(!settings(Binder.getCallingUid(),Binder.getCallingPid()))throw new SecurityException("Only owner Settings may manage clone notification policy");
-                    }else if(!readonly&&!trusted(Binder.getCallingUid(),Binder.getCallingPid()))throw new SecurityException("Only owner SecurityCore may manage XSpace");
+                    // OS1 v1: mutations only from root (manager via su) or
+                    // SecurityCore. Notification-policy ops are not offered.
+                    if(!readonly&&!trusted(Binder.getCallingUid(),Binder.getCallingPid()))throw new SecurityException("Only root or owner SecurityCore may manage XSpace");
                     if(!readonly)RuntimeHealth.requireReady();
                     ums=hook.thisObject;
                     identity=Binder.clearCallingIdentity();cleared=true;
                     if(pm==null)pm=service("package","android.content.pm.IPackageManager");
                     if(am==null)am=service("activity","android.app.IActivityManager");
                     synchronized(ProfileBackend.class){
-                        if(notificationPolicy){
-                            if(pkg==null||!Registry.PACKAGE.matcher(pkg).matches())throw new IllegalArgumentException("Invalid package");
-                            verify(id,CloneRegistry.read());
-                            if(!installed(pkg,id))throw new IllegalArgumentException("Missing clone application");
-                            NotificationPolicyAccess.execute(op,pkg,id,result);
-                        }else if(readonly){
+                        if(readonly){
                             result.putIntArray("ids",spaces(CloneRegistry.read()));
                             result.putString("version",BuildConfig.VERSION_NAME);
                         }
@@ -121,8 +115,55 @@ final class ProfileBackend {
         }).isEmpty())throw new IllegalStateException("XSpace system endpoint missing");
     }
     static void execute(String op,String pkg,int id,Properties p,Bundle out)throws Exception{
-        if("reset-plan".equals(op)){out.putIntArray("ids",ProfileReset.plan(p));return;}
-        if("reset".equals(op)){ProfileReset.remove(p);out.putBoolean("complete",true);return;}
+        // OS1 additions: space-level operations and a full instance listing
+        // for the manager app. All run with system identity via direct
+        // binder APIs; no pm/cmd shell commands are involved.
+        if("all-instances".equals(op)){
+            ArrayList<String> entries=new ArrayList<>();
+            for(String key:new TreeSet<>(p.stringPropertyNames())){
+                if(!key.startsWith("app."))continue;
+                String[] parts=key.split("\\.",3);
+                if(parts.length<3)continue;
+                int space;
+                try{space=Integer.parseInt(parts[1]);}catch(NumberFormatException e){continue;}
+                if(space<CloneRegistry.MIN||space>CloneRegistry.MAX)continue;
+                try{verify(space,p);if(installed(parts[2],space))entries.add(parts[2]+"@"+space);}
+                catch(Exception ignored){}
+            }
+            out.putStringArray("entries",entries.toArray(new String[0]));
+            out.putIntArray("ids",spaces(p));
+            return;
+        }
+        if("boot".equals(op)){
+            if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");
+            verify(id,p);boot(id);out.putInt("user",id);return;
+        }
+        if("create-space".equals(op)){
+            if(id==CloneSlots.STOCK||!CloneSlots.allowed(id))throw new IllegalArgumentException("新增空间只允许 998.."+CloneSlots.MIN_ACTIVE+"；999 由系统双开服务创建。");
+            if(user(id)!=null){verify(id,p);out.putInt("user",id);return;}
+            String token=java.util.UUID.randomUUID().toString();
+            p.setProperty("space."+id,"pending:"+token);p.setProperty("pending."+id,token);CloneRegistry.write(p);
+            try{
+                Object u=Reflect.call(ums,"createProfileForUserWithThrow",CloneRegistry.name(id),CloneRegistry.TYPE,0,0,null);
+                if(!Integer.valueOf(id).equals(field(u,"id")))throw new IllegalStateException("Unexpected created profile ID");
+                p.setProperty("space."+id,field(u,"serialNumber").toString());p.remove("pending."+id);CloneRegistry.write(p);
+            }catch(Exception e){if(user(id)==null){p.remove("space."+id);p.remove("pending."+id);CloneRegistry.write(p);}throw e;}
+            verify(id,p);boot(id);out.putInt("user",id);return;
+        }
+        if("remove-space".equals(op)){
+            if(id==CloneSlots.STOCK)throw new IllegalArgumentException("Never removes the stock profile 999");
+            if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");
+            if(!p.getProperty("space."+id,"").matches("[0-9]+"))throw new IllegalStateException("No completed module-owned profile record");
+            if(user(id)!=null){
+                verify(id,p);
+                Object removed=Reflect.call(ums,"removeUser",id);
+                for(int attempts=0;attempts<80&&user(id)!=null;attempts++)SystemClock.sleep(250);
+                if(user(id)!=null)throw new IllegalStateException("Profile cleanup still pending (removeUser="+removed+"); registry retained, retry later");
+            }
+            p.remove("space."+id);p.remove("pending."+id);
+            for(String k:new HashSet<>(p.stringPropertyNames()))if(k.startsWith("app."+id+"."))p.remove(k);
+            CloneRegistry.write(p);out.putInt("user",id);return;
+        }
         if(pkg==null||!Registry.PACKAGE.matcher(pkg).matches())throw new IllegalArgumentException("Invalid package");
         if("instances".equals(op)){out.putIntArray("ids",instances(pkg,p));return;}
         if("stock-instance".equals(op)){out.putBoolean("installed",stockInstalled(pkg));return;}
