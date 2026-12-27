@@ -179,24 +179,27 @@ final class ProfileBackend {
         String[] def=null;for(String[] d:PERMS)if(d[0].equals(key))def=d;
         if(def==null)throw new IllegalArgumentException("Unknown permission "+key);
         String perm=def[2];
+        StringBuilder errors=new StringBuilder();
         try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,perm,id);}
-        catch(Throwable e){if(on)throw new IllegalStateException("授权失败 "+perm+": "+e);}
+        catch(Throwable e){errors.append(perm).append(": ").append(e).append("; ");}
         if("storage".equals(key)){
             // Clone search history not saved (device-verified): WRITE was
             // never granted and WRITE_EXTERNAL_STORAGE AppOp stayed ignore.
-            try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,"android.permission.WRITE_EXTERNAL_STORAGE",id);}catch(Throwable ignored){}
+            try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,"android.permission.WRITE_EXTERNAL_STORAGE",id);}catch(Throwable e){errors.append("WRITE_EXTERNAL_STORAGE: ").append(e).append("; ");}
         }
         if("storage".equals(key)||"media".equals(key)){
             for(String extraPerm:new String[]{"android.permission.READ_MEDIA_VIDEO","android.permission.READ_MEDIA_AUDIO"})
-                try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,extraPerm,id);}catch(Throwable ignored){}
+                try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,extraPerm,id);}catch(Throwable e){errors.append(extraPerm).append(": ").append(e).append("; ");}
         }
         if("location".equals(key))
-            try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,"android.permission.ACCESS_COARSE_LOCATION",id);}catch(Throwable ignored){}
+            try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,"android.permission.ACCESS_COARSE_LOCATION",id);}catch(Throwable e){errors.append("ACCESS_COARSE_LOCATION: ").append(e).append("; ");}
         // Second layer: AppOps. Verified on device (1.1.6): runtime
         // permission granted=true for 998 but no READ_MEDIA_* AppOp allow
         // record (999 had one), so the clone still could not read media.
         // Set both layers as a pair for every switch; MODE_ALLOWED=0,
-        // closing restores MODE_DEFAULT=3 instead of forcing IGNORED.
+        // Closing forces MODE_IGNORED=1: MODE_DEFAULT still allowed access
+        // while the runtime permission remained granted, and the manager
+        // switch read back "on" and re-opened itself (device-verified).
         String[] ops;
         switch(key){
             case "notify": ops=new String[]{"OP_POST_NOTIFICATION"}; break;
@@ -213,30 +216,101 @@ final class ProfileBackend {
             try{
                 int code=Class.forName("android.app.AppOpsManager").getField(opName).getInt(null);
                 Object appops=service("appops","com.android.internal.app.IAppOpsService");
-                Reflect.call(appops,"setMode",code,appUid(pkg,id),pkg,on?0:3);
-            }catch(Throwable e){android.util.Log.e(ProfileHook.TAG,opName+" setMode failed",e);}
+                Reflect.call(appops,"setMode",code,appUid(pkg,id),pkg,on?0:1);
+            }catch(Throwable e){errors.append(opName).append(": ").append(e).append("; ");android.util.Log.e(ProfileHook.TAG,opName+" setMode failed",e);}
         }
         if("notify".equals(key)){
-            Object notif=service("notification","android.app.INotificationManager");
-            Reflect.call(notif,"setNotificationsEnabledForPackage",pkg,appUid(pkg,id),on);
+            try{
+                Object notif=service("notification","android.app.INotificationManager");
+                Reflect.call(notif,"setNotificationsEnabledForPackage",pkg,appUid(pkg,id),on);
+            }catch(Throwable e){errors.append("notify switch: ").append(e).append("; ");}
         }
+        // Report failure only when the effective final state is wrong;
+        // some revokes throw (GET_INSTALLED_APPS, restricted storage)
+        // while the forced AppOp ignore still turns access off.
+        boolean now=permOn(pkg,id,def);
+        if(now!=on)throw new IllegalStateException((on?"授权":"撤销")+"未生效 "+def[1]+"（当前"+(now?"开":"关")+"）"+(errors.length()>0?": "+errors:""));
+        if(errors.length()>0)android.util.Log.w(ProfileHook.TAG,"setPerm "+key+" partial errors: "+errors);
+    }
+    static String primaryOp(String key){
+        switch(key){
+            case "notify": return "OP_POST_NOTIFICATION";
+            case "installed": return "OP_GET_INSTALLED_APPS";
+            case "storage": return "OP_READ_EXTERNAL_STORAGE";
+            case "media": return "OP_READ_MEDIA_IMAGES";
+            case "camera": return "OP_CAMERA";
+            case "mic": return "OP_RECORD_AUDIO";
+            case "location": return "OP_FINE_LOCATION";
+            case "contacts": return "OP_READ_CONTACTS";
+            default: return null;
+        }
+    }
+    static boolean permOn(String pkg,int id,String[] def){
+        if("notify".equals(def[0])){
+            try{
+                Object notif=service("notification","android.app.INotificationManager");
+                return Boolean.TRUE.equals(Reflect.call(notif,"areNotificationsEnabledForPackage",pkg,appUid(pkg,id)));
+            }catch(Throwable ignored){return false;}
+        }
+        if(!permGranted(pkg,def[2],id))return false;
+        // Combine AppOp: granted runtime permission with MODE_IGNORED is off.
+        String opName=primaryOp(def[0]);
+        if(opName!=null){
+            try{
+                int code=Class.forName("android.app.AppOpsManager").getField(opName).getInt(null);
+                Object appops=service("appops","com.android.internal.app.IAppOpsService");
+                Object mode=Reflect.call(appops,"checkOperation",code,appUid(pkg,id),pkg);
+                if(mode instanceof Integer&&((Integer)mode==1||(Integer)mode==2))return false;
+            }catch(Throwable ignored){}
+        }
+        return true;
     }
     static String permState(String pkg,int id)throws Exception{
         StringBuilder sb=new StringBuilder();
         for(String[] def:PERMS){
-            boolean on=permGranted(pkg,def[2],id);
-            if("notify".equals(def[0])){
-                // Old-targetSdk apps keep POST_NOTIFICATIONS granted=false
-                // yet notifications arrive via the per-uid switch (verified
-                // on device); the switch alone decides the displayed state.
-                try{
-                    Object notif=service("notification","android.app.INotificationManager");
-                    on=Boolean.TRUE.equals(Reflect.call(notif,"areNotificationsEnabledForPackage",pkg,appUid(pkg,id)));
-                }catch(Throwable ignored){}
-            }
-            sb.append(def[0]).append('=').append(on?1:0).append('\n');
+            // notify: old-targetSdk apps keep POST_NOTIFICATIONS
+            // granted=false yet notifications arrive via the per-uid
+            // switch (verified on device); permOn handles that plus the
+            // AppOp layer for every other switch.
+            sb.append(def[0]).append('=').append(permOn(pkg,id,def)?1:0).append('\n');
         }
         return sb.toString();
+    }
+    // Media rescan for a module space. Force-stopping the provider (1.1.8)
+    // did not rescan: files were copied but the space gallery stayed empty.
+    // Ask MediaProvider itself, as the target user, to scan the whole
+    // external volume (covers previously synced files too), via the
+    // system context. pm/cmd shell is broken in app context on device.
+    static String scanMedia(int id){
+        StringBuilder log=new StringBuilder();
+        try{
+            Object thread=Class.forName("android.app.ActivityThread").getMethod("currentActivityThread").invoke(null);
+            Object context=Reflect.call(thread,"getSystemContext");
+            Object userHandle=Class.forName("android.os.UserHandle").getConstructor(int.class).newInstance(id);
+            Object userContext;
+            try{userContext=Reflect.call(context,"createContextAsUser",userHandle,0);}
+            catch(Throwable e){
+                java.lang.reflect.Method m=context.getClass().getDeclaredMethod("createContextAsUser",Class.forName("android.os.UserHandle"),int.class);
+                m.setAccessible(true);userContext=m.invoke(context,userHandle,0);
+            }
+            Object resolver=Reflect.call(userContext,"getContentResolver");
+            android.net.Uri uri=android.net.Uri.parse("content://media");
+            try{
+                Object r=((android.content.ContentResolver)resolver).call(uri,"scan_volume","external_primary",null);
+                log.append("scan_volume=").append(r).append("; ");
+            }catch(Throwable e){log.append("scan_volume失败:").append(e).append("; ");}
+            for(String dir:new String[]{"/storage/emulated/"+id+"/DCIM","/storage/emulated/"+id+"/Pictures"}){
+                try{
+                    Bundle extras=new Bundle();extras.putString("path",dir);
+                    Object r=((android.content.ContentResolver)resolver).call(uri,"scan_file",dir,extras);
+                    log.append("scan_file ").append(dir).append("=").append(r).append("; ");
+                }catch(Throwable e){log.append("scan_file失败 ").append(dir).append(":").append(e).append("; ");}
+            }
+        }catch(Throwable e){
+            log.append("媒体重扫失败:").append(e);
+            android.util.Log.e(ProfileHook.TAG,"scanMedia "+id+" failed",e);
+        }
+        return log.toString();
     }
     static void execute(String op,String pkg,int id,String extra,Properties p,Bundle out)throws Exception{
         // OS1 additions: space-level operations and a full instance listing
@@ -257,6 +331,10 @@ final class ProfileBackend {
             out.putStringArray("entries",entries.toArray(new String[0]));
             out.putIntArray("ids",spaces(p));
             return;
+        }
+        if("scan-media".equals(op)){
+            if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");
+            verify(id,p);out.putString("scan",scanMedia(id));out.putInt("user",id);return;
         }
         if("boot".equals(op)){
             if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");

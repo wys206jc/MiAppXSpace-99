@@ -180,13 +180,15 @@ public final class ProfileControl {
             long[] s=syncTree(new File("/data/media/0/"+name),new File("/data/media/"+id+"/"+name),owner);
             files+=s[0];bytes+=s[1];failures+=s[2];
         }
-        // Trigger rescan: force-stop the media provider for this user so
-        // its next query rescans; pm/cmd shell channel is broken on device.
-        try{forceStop("com.android.providers.media.module",id);}catch(Exception ignored){}
-        try{forceStop("com.android.providers.media",id);}catch(Exception ignored){}
+        // Rescan via MediaProvider as the target user (backend scan-media);
+        // force-stopping the provider (1.1.8) never rescanned and the
+        // gallery stayed empty. Volume scan covers already-synced files.
+        String scan;
+        try{scan=ProfileRpc.call("scan-media",null,id).getString("scan");}
+        catch(Exception e){scan="媒体重扫调用失败: "+e.getMessage();}
         System.out.println("媒体同步完成：空间 "+id+" 新增/更新 "+files+" 个文件，"
             +String.format(java.util.Locale.ROOT,"%.1f",bytes/1048576.0)+" MB，失败 "+failures
-            +"。已触发媒体重扫，稍等片刻在分身相册/应用里查看。");
+            +"。已触发媒体重扫（"+scan+"），稍等片刻在分身相册/应用里查看。");
     }
     public static void main(String[] a){
         try{

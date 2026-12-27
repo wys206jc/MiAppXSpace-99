@@ -448,10 +448,16 @@ public final class MainActivity extends Activity {
                 toggle.setText(def[1]);
                 toggle.setTextSize(15);
                 toggle.setChecked(Boolean.TRUE.equals(current.get(def[0])));
+                // Anti-reentry: programmatic setChecked during read-back
+                // must not fire another perm-set (that loop re-opened
+                // switches the user had just closed, device-verified).
+                final boolean[] applying = {false};
                 toggle.setOnCheckedChangeListener((v, on) -> {
+                    if (applying[0]) return;
                     toggle.setEnabled(false);
                     suAsync("perm-set " + app.packageName + " " + id + " " + def[0] + " " + (on ? 1 : 0), result -> {
                         toggle.setEnabled(true);
+                        applying[0] = true;
                         if (result.startsWith("ERROR:")) {
                             toggle.setChecked(!on);
                             toast(def[1] + (on ? "授权" : "撤销") + "失败：" + result.substring(6));
@@ -464,6 +470,7 @@ public final class MainActivity extends Activity {
                             }
                             toast(def[1] + (on ? "已开启" : "已关闭") + "（空间 " + id + "）");
                         }
+                        applying[0] = false;
                     });
                 });
                 box.addView(toggle);
@@ -572,7 +579,8 @@ public final class MainActivity extends Activity {
         Thread worker = new Thread(() -> {
             String output; boolean ok;
             try {
-                output = su("/data/adb/modules/miapp_xspace/bin/miapp " + args);
+                output = su("/data/adb/modules/miapp_xspace/bin/miapp " + args,
+                        args.startsWith("sync-media") ? 1800 : 180);
                 ok = true;
             } catch (Exception e) {
                 output = String.valueOf(e.getMessage()); ok = false;
@@ -604,7 +612,13 @@ public final class MainActivity extends Activity {
                 } else if (success) {
                     if (pendingCleanup != null) { pendingCleanup.run(); pendingCleanup = null; }
                     managerStatus.setText(what + "完成。正在刷新列表…");
-                    toast(what + "完成");
+                    if (args.startsWith("sync-media")) {
+                        // Show the backend result (files/MB/failures/scan);
+                        // discarding it made sync look like nothing happened.
+                        new AlertDialog.Builder(this).setTitle(what + "完成")
+                            .setMessage(result.trim())
+                            .setPositiveButton("好", null).show();
+                    } else toast(what + "完成");
                     refreshClones();
                 } else {
                     pendingCleanup = null;
@@ -615,7 +629,8 @@ public final class MainActivity extends Activity {
         }, "MiApp-manager");
         worker.setDaemon(true); worker.start();
     }
-    private String su(String command) throws Exception {
+    private String su(String command) throws Exception { return su(command, 180); }
+    private String su(String command, int timeoutSeconds) throws Exception {
         Process process = new ProcessBuilder("su", "-c", command).redirectErrorStream(true).start();
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         Thread reader = new Thread(() -> {
@@ -625,7 +640,7 @@ public final class MainActivity extends Activity {
             } catch (java.io.IOException ignored) {}
         });
         reader.start();
-        if (!process.waitFor(180, java.util.concurrent.TimeUnit.SECONDS)) {
+        if (!process.waitFor(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
             process.destroyForcibly();
             throw new IllegalStateException("命令超时：" + command);
         }
