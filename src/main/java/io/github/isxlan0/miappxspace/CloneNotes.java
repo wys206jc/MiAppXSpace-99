@@ -21,7 +21,7 @@ final class CloneNotes {
             if (true) {
                 Properties p = new Properties();
                 if (FILE.isFile()) try (InputStream in = new FileInputStream(FILE)) { p.load(in); }
-                cache = p; cacheStamp = stamp;
+                cache = p;
             }
             String v = cache.getProperty(pkg + "@" + user);
             return v == null ? "" : v;
