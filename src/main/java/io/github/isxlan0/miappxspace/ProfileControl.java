@@ -55,7 +55,9 @@ public final class ProfileControl {
                 .setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Object thread=Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
         Object context=Reflect.call(thread,"getSystemContext");
-        Reflect.call(context,"startActivityAsUser",intent,UserHandle.of(id));
+        java.lang.reflect.Constructor<UserHandle> ctor=UserHandle.class.getDeclaredConstructor(int.class);
+        ctor.setAccessible(true);
+        Reflect.call(context,"startActivityAsUser",intent,ctor.newInstance(id));
         System.out.println("Launched "+component.flattenToShortString()+" as user "+id);
     }
     public static void main(String[] a){
