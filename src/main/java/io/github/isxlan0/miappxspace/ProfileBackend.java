@@ -239,17 +239,6 @@ final class ProfileBackend {
                 Reflect.call(notif,"setNotificationsEnabledForPackage",pkg,appUid(pkg,id),on);
             }catch(Throwable e){errors.append("notify switch: ").append(e).append("; ");}
         }
-        if("camera".equals(key)&&on){
-            // Clone camera fails (device): the stock camera app is not
-            // installed in module spaces, so ACTION_IMAGE_CAPTURE /
-            // camera intents resolve cross-user and fail; saving the
-            // photo also needs the storage/media pair. Install the
-            // camera package into this space only and pair the grants.
-            String cam=ensureSystemPackage("com.android.camera",id,"相机应用");
-            android.util.Log.i(ProfileHook.TAG,"camera ensure "+id+": "+cam);
-            try{setPerm(pkg,id,"storage",true);}catch(Throwable e){errors.append("camera storage pair: ").append(e).append("; ");}
-            try{setPerm(pkg,id,"media",true);}catch(Throwable e){errors.append("camera media pair: ").append(e).append("; ");}
-        }
         // Report failure only when the effective final state is wrong;
         // some revokes throw (GET_INSTALLED_APPS, restricted storage)
         // while the forced AppOp ignore still turns access off.
@@ -349,8 +338,11 @@ final class ProfileBackend {
             return (Integer)vol.getClass().getMethod("getState").invoke(vol);
         }catch(Throwable e){return -2;}
     }
-    static String ensureStorageMounted(int id){return ensureStorageMounted(id,false);}
-    static String ensureStorageMounted(int id,boolean allowRestart){
+    // 1.1.15: never stop the profile to recreate its volume. 1.1.14 did
+    // that on sync-media and left the space CE-locked so clones would
+    // not open. Mount is best-effort only; failure is reported as-is
+    // and must not affect opening clones.
+    static String ensureStorageMounted(int id){
         if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)return "";
         StringBuilder log=new StringBuilder();
         try{
@@ -398,57 +390,36 @@ final class ProfileBackend {
                 if(state==2||state==3)break;
             }
             log.append("挂载后卷状态=").append(state).append(state==2||state==3?"(MOUNTED); ":"(未挂载); ");
-            // 1.1.14: dex shows private mount(VolumeInfo) has no state
-            // gate; it calls IVold.mount directly. State stayed 6
-            // (UNMOUNTABLE) on device even with supports=true, so vold
-            // itself refuses the volume created while the external
-            // storage service was missing. Recreate the volume: stop
-            // the profile (vold destroys emulated;<id>), ensure the
-            // system packages, start it again (vold recreates the
-            // volume, onVolumeCreatedLocked now sees supports=true),
-            // then mount once more. Only on explicit sync-media,
-            // never silently at boot: stopping kills clone apps.
-            if(allowRestart&&state!=2&&state!=3){
-                try{
-                    try{Reflect.call(am,"stopProfile",id);}
-                    catch(Throwable e){Reflect.call(am,"stopUser",id,false,null);}
-                    log.append("空间已停止重建卷; ");
-                    for(int i=0;i<50;i++){
-                        try{Thread.sleep(200);}catch(InterruptedException ignored){}
-                        if(volumeState(binder,id)==-1)break;
-                    }
-                    log.append(ensureMediaProvider(id));
-                    boot(id);markSetupComplete(id);
-                    log.append("空间已重启; ");
-                    if(controller!=null)try{
-                        controller.getClass().getMethod("onUnlockUser",int.class).invoke(controller,id);
-                    }catch(Throwable ignored){}
-                    try{
-                        java.lang.reflect.Method mm=binder.getClass().getMethod("mount",String.class);
-                        mm.invoke(binder,"emulated;"+id);
-                        log.append("重启后mount已请求; ");
-                    }catch(Throwable e){log.append("重启后mount失败:").append(e.getCause()!=null?e.getCause():e).append("; ");}
-                    for(int i=0;i<40;i++){
-                        try{Thread.sleep(250);}catch(InterruptedException ignored){}
-                        state=volumeState(binder,id);
-                        if(state==2||state==3)break;
-                    }
-                    log.append("重启后卷状态=").append(state).append(state==2||state==3?"(MOUNTED); ":"(未挂载); ");
-                }catch(Throwable e){
-                    log.append("空间重启重建卷失败:").append(e).append("; ");
-                    try{boot(id);}catch(Throwable ignored){}
-                }
-            }
         }catch(Throwable e){
             android.util.Log.e(ProfileHook.TAG,"ensureStorageMounted "+id+" failed",e);
             log.append("卷挂载失败:").append(e).append("; ");
         }
         return log.toString();
     }
+    // 1.1.15: camera withdrawn at tony's request. 1.1.14 installed
+    // com.android.camera into module spaces, leaving an unopenable
+    // desktop icon. Remove that per-space copy (998..900 only, never
+    // 999/owner); fail-safe, log only.
+    static void removeCameraPackage(int id){
+        if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)return;
+        try{
+            if(!installed("com.android.camera",id))return;
+            CountDownLatch done=new CountDownLatch(1);int[] status={Integer.MIN_VALUE};
+            Binder callback=new Binder(){
+                @Override protected boolean onTransact(int code,Parcel in,Parcel reply,int flags){
+                    if(code==1){in.enforceInterface("android.content.pm.IPackageDeleteObserver");in.readString();status[0]=in.readInt();done.countDown();if(reply!=null)reply.writeNoException();return true;}return false;
+                }
+            };
+            Object observer=Class.forName("android.content.pm.IPackageDeleteObserver$Stub").getMethod("asInterface",IBinder.class).invoke(null,callback);
+            Reflect.call(pm,"deletePackageAsUser","com.android.camera",-1,observer,id,0);
+            boolean ok=done.await(25,TimeUnit.SECONDS)&&status[0]==1&&!installed("com.android.camera",id);
+            android.util.Log.i(ProfileHook.TAG,"camera package removal "+id+": "+(ok?"ok":"status="+status[0]));
+        }catch(Throwable e){android.util.Log.e(ProfileHook.TAG,"camera package removal "+id+" failed",e);}
+    }
     static String scanMedia(int id){
         StringBuilder log=new StringBuilder();
         log.append(ensureMediaProvider(id));
-        log.append(ensureStorageMounted(id,true));
+        log.append(ensureStorageMounted(id));
         try{
             Object thread=Class.forName("android.app.ActivityThread").getMethod("currentActivityThread").invoke(null);
             Object context=Reflect.call(thread,"getSystemContext");
@@ -504,7 +475,7 @@ final class ProfileBackend {
         }
         if("boot".equals(op)){
             if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");
-            verify(id,p);ensureMediaProvider(id);boot(id);markSetupComplete(id);ensureStorageMounted(id);out.putInt("user",id);return;
+            verify(id,p);ensureMediaProvider(id);boot(id);markSetupComplete(id);removeCameraPackage(id);ensureStorageMounted(id);out.putInt("user",id);return;
         }
         if("create-space".equals(op)){
             if(id==CloneSlots.STOCK||!CloneSlots.allowed(id))throw new IllegalArgumentException("新增空间只允许 998.."+CloneSlots.MIN_ACTIVE+"；999 由系统双开服务创建。");
