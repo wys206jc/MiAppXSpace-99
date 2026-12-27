@@ -44,7 +44,11 @@ final class DisplayHooks {
     // Remark name wins; otherwise "原名·空间号" so clones stay distinct.
     static String displayLabel(String pkg,int id)throws Exception{
         String note=CloneNotes.get(pkg,id);
-        if(note!=null&&!note.isEmpty())return note;
+        if(note!=null&&!note.isEmpty()){
+            while(note.endsWith("\u00b7"+id)||note.endsWith("."+id))
+                note=note.substring(0,note.length()-String.valueOf(id).length()-1);
+            return note;
+        }
         return baseLabel(pkg)+"·"+id;
     }
     static ApplicationInfo app(ApplicationInfo original,int id)throws Exception{

@@ -300,39 +300,40 @@ final class ProfileBackend {
     // MediaProvider was never installed into module spaces (device
     // evidence: User 998 installed=false, no databases dir), so the
     // clone gallery/MediaStore was empty no matter how often we scanned.
-    // Install the existing system package into the module space only;
-    // this is the single system-app exception, never 999/owner.
-    static String ensureMediaProvider(int id){
+    static String ensureSystemPackage(String pkg,int id,String label){
         if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)return "";
-        String pkg="com.android.providers.media.module";
         try{
-            if(installed(pkg,id))return "MediaProvider已在空间"+id+"; ";
+            if(installed(pkg,id))return label+"已在空间"+id+"; ";
             Object r=Reflect.call(pm,"installExistingPackageAsUser",pkg,id,4210688,4,null);
             boolean ok=Integer.valueOf(1).equals(r)&&installed(pkg,id);
-            return ok?"MediaProvider已补装到空间"+id+"; ":"MediaProvider补装失败(result="+r+"); ";
+            return ok?label+"已补装到空间"+id+"; ":label+"补装失败(result="+r+"); ";
         }catch(Throwable e){
-            android.util.Log.e(ProfileHook.TAG,"ensureMediaProvider "+id+" failed",e);
-            return "MediaProvider补装失败:"+e+"; ";
+            android.util.Log.e(ProfileHook.TAG,"ensureSystemPackage "+pkg+" "+id+" failed",e);
+            return label+"补装失败:"+e+"; ";
         }
     }
-    // Clone-profile external volume stays UNMOUNTABLE (device dumpsys
-    // mount, 1.1.11): onVolumeCreatedLocked ignores an emulated volume
-    // whose user shares media with the parent (CLONE type) when
-    // supportsExternalStorage(user) is false, i.e. no external-storage
-    // service resolves for that user. Module spaces initially had no
-    // MediaProvider, so the volume was ignored at creation and the
-    // unlock callbacks (onUnlockUser etc., tried in 1.1.11) never
-    // re-mount it. Now that ensureMediaProvider installs the provider
-    // first, call the official IStorageManager.mount(String) path
-    // (dex-verified: permission check + isMountDisallowed + private
-    // mount(VolumeInfo) -> IVold.mount) for this module volume only,
-    // then wait for the state to become MOUNTED before scanning.
-    // Fail-safe: log state and continue; never touches 999/owner.
+    // Dex-verified 1.1.13: supportsExternalStorage(user) is
+    // StorageSessionController.resolveExternalStorageServiceAsUser,
+    // which resolves the external-storage service package
+    // (mExternalStorageServicePackageName, AOSP com.android.externalstorage)
+    // as that user -- NOT MediaProvider. Module spaces never had it
+    // installed, so onVolumeCreatedLocked ignored the emulated volume
+    // (UNMOUNTABLE) and IStorageManager.mount alone could not start
+    // the FUSE session (1.1.12 device: mount requested, state stayed
+    // 6). Install both system packages into the module space only;
+    // these are the only system-app exceptions, never 999/owner.
+    static String ensureMediaProvider(int id){
+        return ensureSystemPackage("com.android.providers.media.module",id,"MediaProvider")
+              +ensureSystemPackage("com.android.externalstorage",id,"ExternalStorage");
+    }
+    static Object volumeObject(Object binder,int id)throws Exception{
+        java.lang.reflect.Field f=binder.getClass().getDeclaredField("mVolumes");
+        f.setAccessible(true);
+        return ((java.util.Map<?,?>)f.get(binder)).get("emulated;"+id);
+    }
     static int volumeState(Object binder,int id){
         try{
-            java.lang.reflect.Field f=binder.getClass().getDeclaredField("mVolumes");
-            f.setAccessible(true);
-            Object vol=((java.util.Map<?,?>)f.get(binder)).get("emulated;"+id);
+            Object vol=volumeObject(binder,id);
             if(vol==null)return -1;
             return (Integer)vol.getClass().getMethod("getState").invoke(vol);
         }catch(Throwable e){return -2;}
@@ -346,12 +347,40 @@ final class ProfileBackend {
             int state=volumeState(binder,id);
             log.append("卷状态=").append(state).append("; ");
             if(state==2||state==3){log.append("卷已挂载; ");return log.toString();}
+            // Diagnostics: which external-storage package the session
+            // controller resolves, whether it resolves for this space,
+            // and whether mount policy blocks the volume.
+            Object controller=null;
+            try{
+                java.lang.reflect.Field cf=binder.getClass().getDeclaredField("mStorageSessionController");
+                cf.setAccessible(true);controller=cf.get(binder);
+                java.lang.reflect.Field pf=controller.getClass().getDeclaredField("mExternalStorageServicePackageName");
+                pf.setAccessible(true);
+                log.append("外部存储包=").append(pf.get(controller)).append("; ");
+                Object supports=controller.getClass().getMethod("supportsExternalStorage",int.class).invoke(controller,id);
+                log.append("supportsExternalStorage=").append(supports).append("; ");
+            }catch(Throwable e){log.append("supportsExternalStorage诊断失败:").append(e.getCause()!=null?e.getCause():e).append("; ");}
+            try{
+                Object vol=volumeObject(binder,id);
+                if(vol!=null){
+                    java.lang.reflect.Method dm=binder.getClass().getDeclaredMethod("isMountDisallowed",vol.getClass());
+                    dm.setAccessible(true);
+                    log.append("isMountDisallowed=").append(dm.invoke(binder,vol)).append("; ");
+                }
+            }catch(Throwable e){log.append("isMountDisallowed诊断失败:").append(e.getCause()!=null?e.getCause():e).append("; ");}
+            // Let the session controller (re)init its external-storage
+            // component for this space now that the package exists,
+            // then request the official mount.
+            if(controller!=null)try{
+                controller.getClass().getMethod("onUnlockUser",int.class).invoke(controller,id);
+                log.append("session onUnlockUser已请求; ");
+            }catch(Throwable e){log.append("session onUnlockUser失败:").append(e.getCause()!=null?e.getCause():e).append("; ");}
             try{
                 java.lang.reflect.Method mm=binder.getClass().getMethod("mount",String.class);
                 mm.invoke(binder,"emulated;"+id);
                 log.append("mount已请求; ");
             }catch(Throwable e){log.append("mount失败:").append(e.getCause()!=null?e.getCause():e).append("; ");}
-            for(int i=0;i<12;i++){
+            for(int i=0;i<20;i++){
                 try{Thread.sleep(250);}catch(InterruptedException ignored){}
                 state=volumeState(binder,id);
                 if(state==2||state==3)break;

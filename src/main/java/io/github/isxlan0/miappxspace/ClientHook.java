@@ -100,7 +100,12 @@ final class ClientHook {
         // note lookup races the launcher rebind (device-verified).
         String note=CloneNotes.get(pkg,user);
         if(!note.isEmpty())return stripSuffix(note,user);
-        return stripSuffix(base,user)+"\u00b7"+user;
+        String stripped=stripSuffix(base,user);
+        // Server-side DisplayHooks may already have replaced the title
+        // with the remark while this hook's package lookup missed (or
+        // the notes file is unreadable here); never suffix a remark.
+        if(CloneNotes.isNoteForUser(stripped,user))return stripped;
+        return stripped+"\u00b7"+user;
     }
     private static int itemUserId(Object item){
         try{ Object v=HookReflect.callMethod(item,"getUserId"); if(v instanceof Integer)return (Integer)v; }catch(Throwable ignored){}

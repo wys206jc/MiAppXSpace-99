@@ -2,6 +2,12 @@
 
 最新版本放在最前面。发布新版本时，在顶部增加版本段落，同时提高版本号和 versionCode；更新内容使用 Markdown 编写，小节标题使用三级标题。
 
+## 1.1.13
+versionCode: 10113
+
+- 备注多后缀修复：服务端已把标题改为备注名时，桌面兜底 Hook 包名查找落空又加了一遍空间后缀（真机「木函997·998」）。现桌面 Hook 识别已注册备注名不再加后缀、剥已有后缀，服务端备注名同样剥后缀，两边标题一致。
+- 媒体卷仍不挂真因与修复：dex 核实 supportsExternalStorage(user) 是 StorageSessionController 解析外部存储服务包（com.android.externalstorage）而非 MediaProvider，模块空间从未装该包，卷被忽略（UNMOUNTABLE）且单独 mount 起不了 FUSE 会话（1.1.12 真机 mount 已请求、状态仍 6）。现同步/开机/创建空间时同时补装 MediaProvider 与 ExternalStorage 到模块空间，session onUnlockUser 重初始化后走官方 mount 并等待 MOUNTED；同步弹窗输出外部存储包名、supportsExternalStorage、isMountDisallowed 与挂载前后卷状态诊断。只碰 998..900，不碰 999/主空间。
+
 ## 1.1.12
 versionCode: 10112
 

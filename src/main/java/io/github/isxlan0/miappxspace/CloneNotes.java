@@ -11,7 +11,7 @@ final class CloneNotes {
     private static Properties cache;
     private static String cacheStamp = "";
 
-    static synchronized String get(String pkg, int user) {
+    private static synchronized Properties load() {
         try {
             // Stamp cache (mtime+length): system_server reads this on
             // the PMS hot path (1.1.12 DisplayHooks), so do not re-read
@@ -24,9 +24,26 @@ final class CloneNotes {
                 cache = p;
                 cacheStamp = stamp;
             }
-            String v = cache.getProperty(pkg + "@" + user);
-            return v == null ? "" : v;
-        } catch (Throwable ignored) { return ""; }
+            return cache;
+        } catch (Throwable ignored) { return new Properties(); }
+    }
+
+    static String get(String pkg, int user) {
+        String v = load().getProperty(pkg + "@" + user);
+        return v == null ? "" : v;
+    }
+
+    // True when value is some remark name registered for this space.
+    // The launcher fallback hook uses it to recognise a title the
+    // server-side DisplayHooks already replaced with the remark, so
+    // it does not append the space suffix a second time (1.1.12
+    // device: "remark\u00b7998" when the package lookup missed).
+    static boolean isNoteForUser(String value, int user) {
+        if (value == null || value.isEmpty()) return false;
+        Properties notes = load();
+        for (String key : notes.stringPropertyNames())
+            if (key.endsWith("@" + user) && value.equals(notes.getProperty(key))) return true;
+        return false;
     }
 
     static void set(String pkg, int user, String value) throws Exception {
