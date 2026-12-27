@@ -67,11 +67,47 @@ public final class ProfileControl {
         if(code<0)throw new IllegalStateException("startActivityAsUser failed for "+packageName+" user "+id+" code "+code);
         System.out.println("Launched "+component.flattenToShortString()+" as user "+id+" result "+code);
     }
+    static void forceStop(String packageName,int id)throws Exception{
+        // Pure binder force-stop. IActivityManager.forceStopPackage(String,int)
+        // verified against this ROM's services.jar (ActivityManagerService).
+        // Clears the clone's background tasks/processes; data is untouched.
+        Object activity=service("activity","android.app.IActivityManager");
+        Reflect.call(activity,"forceStopPackage",packageName,id);
+        System.out.println("Force-stopped "+packageName+" user="+id);
+    }
+    static void stop(String packageName,int id)throws Exception{
+        if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 不由本工具停止，请在系统双开/最近任务里管理。");
+        Properties p=CloneRegistry.read();verify(id,p,true);
+        if(!p.containsKey("app."+id+"."+packageName))
+            throw new IllegalStateException("该应用在空间 "+id+" 没有模块分身，拒绝停止。");
+        if(packages==null)packages=service("package","android.content.pm.IPackageManager");
+        ApplicationInfo app=(ApplicationInfo)Reflect.call(packages,"getApplicationInfo",packageName,0L,id);
+        if(app==null||(app.flags&ApplicationInfo.FLAG_INSTALLED)==0)
+            throw new IllegalStateException("应用未安装在空间 "+id+"："+packageName);
+        if((app.flags&ApplicationInfo.FLAG_SYSTEM)!=0)
+            throw new IllegalStateException("拒绝停止系统应用："+packageName);
+        forceStop(packageName,id);
+    }
+    static void stopSpace(int id)throws Exception{
+        if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 不由本工具停止。");
+        Properties p=CloneRegistry.read();verify(id,p,true);
+        java.util.List<String> targets=new java.util.ArrayList<>();
+        for(String k:p.stringPropertyNames())
+            if(k.startsWith("app."+id+"."))targets.add(k.substring(("app."+id+".").length()));
+        if(targets.isEmpty()){System.out.println("空间 "+id+" 没有分身应用，无需停止。");return;}
+        int stopped=0;StringBuilder failures=new StringBuilder();
+        for(String pkg:targets){
+            try{stop(pkg,id);stopped++;}
+            catch(Exception e){failures.append(pkg).append(": ").append(e.getMessage()).append('\n');}
+        }
+        System.out.println("空间 "+id+" 已停止 "+stopped+"/"+targets.size()+" 个分身应用。");
+        if(failures.length()>0)throw new IllegalStateException("部分停止失败：\n"+failures);
+    }
     public static void main(String[] a){
         try{
             if(android.os.Process.myUid()!=0)throw new SecurityException("Root required");
             if(a.length==2&&a[0].equals("health")){ModuleHealth.update(new File(a[1]));System.exit(0);return;}
-            if(a.length==0||a[0].equals("help")){System.out.println("MiApp XSpace "+BuildConfig.VERSION_NAME+" (OS1)\nstatus | list | instances-all | create-space ID | create PACKAGE ID | start PACKAGE ID | remove PACKAGE ID | remove-space ID | recover ID | boot-spaces\n系统分身 999 由系统双开管理，本工具不创建/删除 999；模块槽位 998.."+CloneSlots.MIN_ACTIVE+"（共 "+CloneSlots.MAX_MODULE_CLONES+" 个）。删除会清除对应分身数据。");return;}
+            if(a.length==0||a[0].equals("help")){System.out.println("MiApp XSpace "+BuildConfig.VERSION_NAME+" (OS1)\nstatus | list | instances-all | create-space ID | create PACKAGE ID | start PACKAGE ID | stop PACKAGE ID | stop-space ID | remove PACKAGE ID | remove-space ID | recover ID | boot-spaces\n系统分身 999 由系统双开管理，本工具不创建/删除 999；模块槽位 998.."+CloneSlots.MIN_ACTIVE+"（共 "+CloneSlots.MAX_MODULE_CLONES+" 个）。删除会清除对应分身数据。");return;}
             if(a[0].equals("status")){
                 System.out.println("System hook active: "+Control.ready());
                 try{ready();System.out.println("Mode: native-clone-profiles");}catch(Exception e){System.out.println(e.getMessage());}
@@ -131,6 +167,10 @@ public final class ProfileControl {
                     ProfileRpc.call("start",a[1],id);
                 }
                 launch(a[1],id);
+            }else if(cmd.equals("stop")){
+                pkg(a[1]);int id=id(a[2]);ready();stop(a[1],id);
+            }else if(cmd.equals("stop-space")){
+                int id=id(a[1]);ready();stopSpace(id);
             }else if(cmd.equals("boot-spaces")){
                 Properties p=CloneRegistry.read();
                 for(String k:new TreeSet<>(p.stringPropertyNames()))if(k.startsWith("space.")){

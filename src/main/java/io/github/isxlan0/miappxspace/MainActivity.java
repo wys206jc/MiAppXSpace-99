@@ -216,13 +216,16 @@ public final class MainActivity extends Activity {
     }
     private void cloneButtons(LinearLayout row, ApplicationInfo app, String label, int id) {
         String shownName = displayName(app.packageName, label, id);
-        Button start = smallButton("启动 " + id);
+        Button start = smallButton("启动");
         start.setOnClickListener(v -> runMiapp("start " + app.packageName + " " + id, "启动 " + shownName + " 分身 " + id));
         row.addView(start, new LinearLayout.LayoutParams(0, -2, 1));
-        Button note = smallButton("备注 " + id);
+        Button stop = smallButton("停止");
+        stop.setOnClickListener(v -> confirmStop(app, shownName, id));
+        row.addView(stop, new LinearLayout.LayoutParams(0, -2, 1));
+        Button note = smallButton("备注");
         note.setOnClickListener(v -> editNote(app, label, id));
         row.addView(note, new LinearLayout.LayoutParams(0, -2, 1));
-        Button remove = smallButton("删除 " + id);
+        Button remove = smallButton("删除");
         remove.setOnClickListener(v -> confirmRemove(app, shownName, id));
         row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
     }
@@ -301,6 +304,9 @@ public final class MainActivity extends Activity {
                     + (names.isEmpty() ? "（空空间）" : "\n" + String.join("、", names));
             text(managerList, head, 15, ink, false);
             LinearLayout row = buttonRow();
+            Button stopAll = smallButton("停止全部");
+            stopAll.setOnClickListener(v -> confirmStopSpace(space, names));
+            row.addView(stopAll, new LinearLayout.LayoutParams(0, -2, 1));
             Button remove = smallButton("删除空间 " + space);
             remove.setOnClickListener(v -> confirmRemoveSpace(space, names));
             row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
@@ -463,6 +469,22 @@ public final class MainActivity extends Activity {
                 pendingCleanup = () -> cloneNotes().edit().remove(app.packageName + "@" + id).apply();
                 runMiapp("remove " + app.packageName + " " + id, "删除 " + label + " 分身 " + id);
             })
+            .setNegativeButton("取消", null).show();
+    }
+    private void confirmStop(ApplicationInfo app, String label, int id) {
+        new AlertDialog.Builder(this).setTitle("强制停止分身")
+            .setMessage("强制停止「" + label + "」在空间 " + id + " 的分身？会清掉它的后台任务和进程，不删数据，下次打开重新启动。主应用和系统分身 999 不受影响。")
+            .setPositiveButton("停止", (d, w) ->
+                runMiapp("stop " + app.packageName + " " + id, "停止 " + label + " 分身 " + id))
+            .setNegativeButton("取消", null).show();
+    }
+    private void confirmStopSpace(int space, java.util.List<String> names) {
+        if (names.isEmpty()) { toast("空间 " + space + " 没有分身应用，无需停止"); return; }
+        new AlertDialog.Builder(this).setTitle("停止空间全部应用")
+            .setMessage("强制停止空间 " + space + " 里全部 " + names.size() + " 个分身应用（"
+                    + String.join("、", names) + "）？会清掉它们的后台任务和进程，不删数据。主应用和系统分身 999 不受影响。")
+            .setPositiveButton("停止全部", (d, w) ->
+                runMiapp("stop-space " + space, "停止空间 " + space + " 全部应用"))
             .setNegativeButton("取消", null).show();
     }
     private void refreshClones() {
