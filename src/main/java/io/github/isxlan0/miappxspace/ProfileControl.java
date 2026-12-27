@@ -53,12 +53,19 @@ public final class ProfileControl {
         ComponentName component=new ComponentName((String)field(activityInfo,"packageName"),(String)field(activityInfo,"name"));
         Intent intent=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                 .setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        Object thread=Class.forName("android.app.ActivityThread").getMethod("systemMain").invoke(null);
-        Object context=Reflect.call(thread,"getSystemContext");
-        java.lang.reflect.Constructor<UserHandle> ctor=UserHandle.class.getDeclaredConstructor(int.class);
-        ctor.setAccessible(true);
-        Reflect.call(context,"startActivityAsUser",intent,ctor.newInstance(id));
-        System.out.println("Launched "+component.flattenToShortString()+" as user "+id);
+        // Pure binder launch. ActivityThread.systemMain() must not be used here:
+        // this root app_process has no main Looper, so systemMain crashes with
+        // "Can't create handler inside thread that has not called Looper.prepare()"
+        // (verified on device, v1.1.1). IActivityManager.startActivityAsUser on
+        // Android 13 is (IApplicationThread, String, Intent, String, IBinder,
+        // String, int, int, ProfilerInfo, Bundle, int) -> int, verified against
+        // this ROM's services.jar (ActivityManagerService).
+        Object activity=service("activity","android.app.IActivityManager");
+        Object result=Reflect.call(activity,"startActivityAsUser",
+                null,"android",intent,null,null,null,0,0,null,null,id);
+        int code=result instanceof Integer?(Integer)result:-999;
+        if(code<0)throw new IllegalStateException("startActivityAsUser failed for "+packageName+" user "+id+" code "+code);
+        System.out.println("Launched "+component.flattenToShortString()+" as user "+id+" result "+code);
     }
     public static void main(String[] a){
         try{

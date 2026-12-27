@@ -169,22 +169,32 @@ public final class MainActivity extends Activity {
         for (ApplicationInfo app : thirdPartyApps()) {
             String label = String.valueOf(app.loadLabel(pm));
             if (!filter.isEmpty() && !label.toLowerCase(java.util.Locale.ROOT).contains(filter)
-                    && !app.packageName.toLowerCase(java.util.Locale.ROOT).contains(filter)) continue;
+                    && !app.packageName.toLowerCase(java.util.Locale.ROOT).contains(filter)
+                    && !notesText(app.packageName).contains(filter)) continue;
             if (++shown > 100) { text(managerList, "只显示前 100 个，请用搜索缩小范围。", 13, muted, false); break; }
             java.util.List<Integer> ids = cloneMap.getOrDefault(app.packageName, java.util.Collections.emptyList());
             StringBuilder head = new StringBuilder(label).append("\n").append(app.packageName);
-            if (!ids.isEmpty()) head.append("\n已有分身空间：").append(ids);
+            for (int id : ids) {
+                String note = cloneNote(app.packageName, id);
+                head.append("\n空间 ").append(id).append("：");
+                if (!note.isEmpty()) head.append(note).append("（").append(label).append("）");
+                else head.append(label);
+            }
             text(managerList, head.toString(), 15, ink, false);
             LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
             Button create = smallButton("新建分身");
             create.setOnClickListener(v -> confirmCreate(app, label));
             row.addView(create, new LinearLayout.LayoutParams(0, -2, 1));
             for (int id : ids) {
+                String shown = displayName(app.packageName, label, id);
                 Button start = smallButton("启动 " + id);
-                start.setOnClickListener(v -> runMiapp("start " + app.packageName + " " + id, "启动 " + label + " 分身 " + id));
+                start.setOnClickListener(v -> runMiapp("start " + app.packageName + " " + id, "启动 " + shown + " 分身 " + id));
                 row.addView(start, new LinearLayout.LayoutParams(0, -2, 1));
+                Button note = smallButton("备注 " + id);
+                note.setOnClickListener(v -> editNote(app, label, id));
+                row.addView(note, new LinearLayout.LayoutParams(0, -2, 1));
                 Button remove = smallButton("删除 " + id);
-                remove.setOnClickListener(v -> confirmRemove(app, label, id));
+                remove.setOnClickListener(v -> confirmRemove(app, shown, id));
                 row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
             }
             LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
@@ -199,7 +209,71 @@ public final class MainActivity extends Activity {
         button.setMinHeight(dp(44));
         return button;
     }
+    // Clone notes live only in this manager's private storage; they never
+    // rename the system app or the launcher icon.
+    private android.content.SharedPreferences cloneNotes() {
+        return getSharedPreferences("clone-notes", MODE_PRIVATE);
+    }
+    private String cloneNote(String pkg, int id) {
+        return cloneNotes().getString(pkg + "@" + id, "");
+    }
+    private String notesText(String pkg) {
+        StringBuilder all = new StringBuilder();
+        for (java.util.Map.Entry<String, ?> entry : cloneNotes().getAll().entrySet())
+            if (entry.getKey().startsWith(pkg + "@")) all.append(entry.getValue()).append(' ');
+        return all.toString().toLowerCase(java.util.Locale.ROOT);
+    }
+    private String displayName(String pkg, String label, int id) {
+        String note = cloneNote(pkg, id);
+        return note.isEmpty() ? label : note;
+    }
+    private void editNote(ApplicationInfo app, String label, int id) {
+        EditText input = new EditText(this);
+        input.setHint("备注名，留空清除");
+        input.setText(cloneNote(app.packageName, id));
+        input.setSelection(input.getText().length());
+        new AlertDialog.Builder(this).setTitle("备注「" + label + "」空间 " + id)
+            .setMessage("备注只显示在本管理器列表里，不改系统应用名和桌面图标。")
+            .setView(input)
+            .setPositiveButton("保存", (d, w) -> {
+                String value = input.getText().toString().trim();
+                android.content.SharedPreferences.Editor editor = cloneNotes().edit();
+                if (value.isEmpty()) editor.remove(app.packageName + "@" + id);
+                else editor.putString(app.packageName + "@" + id, value);
+                editor.apply();
+                renderAppRows();
+                toast(value.isEmpty() ? "备注已清除" : "备注已保存：" + value);
+            })
+            .setNeutralButton("清除备注", (d, w) -> {
+                cloneNotes().edit().remove(app.packageName + "@" + id).apply();
+                renderAppRows();
+                toast("备注已清除");
+            })
+            .setNegativeButton("取消", null).show();
+    }
+    private boolean riskyRootTool(ApplicationInfo app, String label) {
+        String pkg = app.packageName.toLowerCase(java.util.Locale.ROOT);
+        String name = label.toLowerCase(java.util.Locale.ROOT);
+        String[] knownPackages = {
+            "org.lsposed.manager", "com.topjohnwu.magisk", "io.github.vvb2060.magisk",
+            "me.weishu.kernelsu", "com.sukisu.ultra", "me.bmax.apatch"
+        };
+        for (String known : knownPackages) if (pkg.equals(known)) return true;
+        String[] knownNames = {"lsposed", "magisk", "kernelsu", "sukisu", "apatch"};
+        for (String known : knownNames) if (name.contains(known)) return true;
+        return false;
+    }
     private void confirmCreate(ApplicationInfo app, String label) {
+        if (riskyRootTool(app, label)) {
+            new AlertDialog.Builder(this).setTitle("⚠ 高风险应用")
+                .setMessage("「" + label + "」是 Root/框架管理器类应用。克隆后在分身里启动可能卡锁屏、反复重启或与主空间的 Root 状态冲突（真机已出现过克隆 LSPosed 管理器卡锁屏）。强烈建议不要克隆。仍要继续吗？")
+                .setPositiveButton("仍要创建", (d, w) -> confirmCreateChecked(app, label))
+                .setNegativeButton("取消", null).show();
+            return;
+        }
+        confirmCreateChecked(app, label);
+    }
+    private void confirmCreateChecked(ApplicationInfo app, String label) {
         java.util.List<Integer> ids = cloneMap.getOrDefault(app.packageName, java.util.Collections.emptyList());
         int target = -1;
         for (int id = CloneRegistry.MAX; id >= CloneSlots.MIN_ACTIVE; id--) if (!ids.contains(id)) { target = id; break; }

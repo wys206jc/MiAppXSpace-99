@@ -2,6 +2,13 @@
 
 最新版本放在最前面。发布新版本时，在顶部增加版本段落，同时提高版本号和 versionCode；更新内容使用 Markdown 编写，小节标题使用三级标题。
 
+## 1.1.2
+versionCode: 10102
+
+- 修复管理器「启动分身」报错：原启动路径在无主 Looper 的 root 进程里调用 ActivityThread.systemMain() 必崩。改为纯 Binder 调用 IActivityManager.startActivityAsUser（签名已按本机 ROM 核实），桌面图标启动不受影响。
+- 管理器新增分身备注名：每个分身（应用+空间）可设置/修改/清除备注，列表优先显示备注名+原名+空间号，搜索可搜备注；备注只存管理器私有存储，不改系统应用名和桌面图标。
+- 克隆 LSPosed/Magisk/KernelSU 等 Root 管理器类应用时弹强警告：真机克隆 LSPosed 管理器曾卡锁屏界面。
+
 ## 1.1.1
 versionCode: 10101
 
