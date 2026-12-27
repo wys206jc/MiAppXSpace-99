@@ -181,6 +181,11 @@ final class ProfileBackend {
         String perm=def[2];
         try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,perm,id);}
         catch(Throwable e){if(on)throw new IllegalStateException("授权失败 "+perm+": "+e);}
+        if("storage".equals(key)){
+            // Clone search history not saved (device-verified): WRITE was
+            // never granted and WRITE_EXTERNAL_STORAGE AppOp stayed ignore.
+            try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,"android.permission.WRITE_EXTERNAL_STORAGE",id);}catch(Throwable ignored){}
+        }
         if("storage".equals(key)||"media".equals(key)){
             for(String extraPerm:new String[]{"android.permission.READ_MEDIA_VIDEO","android.permission.READ_MEDIA_AUDIO"})
                 try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,extraPerm,id);}catch(Throwable ignored){}
@@ -196,7 +201,7 @@ final class ProfileBackend {
         switch(key){
             case "notify": ops=new String[]{"OP_POST_NOTIFICATION"}; break;
             case "installed": ops=new String[]{"OP_GET_INSTALLED_APPS"}; break;
-            case "storage": ops=new String[]{"OP_READ_EXTERNAL_STORAGE","OP_READ_MEDIA_IMAGES","OP_READ_MEDIA_VIDEO","OP_READ_MEDIA_AUDIO"}; break;
+            case "storage": ops=new String[]{"OP_READ_EXTERNAL_STORAGE","OP_WRITE_EXTERNAL_STORAGE","OP_LEGACY_STORAGE","OP_READ_MEDIA_IMAGES","OP_READ_MEDIA_VIDEO","OP_READ_MEDIA_AUDIO"}; break;
             case "media": ops=new String[]{"OP_READ_MEDIA_IMAGES","OP_READ_MEDIA_VIDEO","OP_READ_MEDIA_AUDIO"}; break;
             case "camera": ops=new String[]{"OP_CAMERA"}; break;
             case "mic": ops=new String[]{"OP_RECORD_AUDIO"}; break;

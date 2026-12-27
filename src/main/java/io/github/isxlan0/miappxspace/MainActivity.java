@@ -310,6 +310,14 @@ public final class MainActivity extends Activity {
             Button stopAll = smallButton("停止全部");
             stopAll.setOnClickListener(v -> confirmStopSpace(space, names));
             row.addView(stopAll, new LinearLayout.LayoutParams(0, -2, 1));
+            Button sync = smallButton("同步媒体");
+            sync.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("同步媒体到空间 " + space)
+                .setMessage("把主空间 DCIM + Pictures 增量同步到空间 " + space
+                    + "（单向，已同步文件跳过，不删分身独有文件）。会占用与照片相当的存储空间，照片多时需要一些时间。")
+                .setPositiveButton("开始同步", (d, w) -> runMiapp("sync-media " + space, "同步媒体到空间 " + space))
+                .setNegativeButton("取消", null).show());
+            row.addView(sync, new LinearLayout.LayoutParams(0, -2, 1));
             Button remove = smallButton("删除空间 " + space);
             remove.setOnClickListener(v -> confirmRemoveSpace(space, names));
             row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
@@ -472,7 +480,7 @@ public final class MainActivity extends Activity {
         input.setText(cloneNote(app.packageName, id));
         input.setSelection(input.getText().length());
         new AlertDialog.Builder(this).setTitle("备注「" + label + "」空间 " + id)
-            .setMessage("备注会同步显示到桌面分身图标名称（重启桌面或手机后生效），不改系统应用名。")
+            .setMessage("备注会同步显示到桌面分身图标名称，保存后桌面将刷新一下立即生效，不改系统应用名。")
             .setView(input)
             .setPositiveButton("保存", (d, w) -> {
                 String value = input.getText().toString().trim();

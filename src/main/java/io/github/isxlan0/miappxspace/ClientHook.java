@@ -43,6 +43,33 @@ final class ClientHook {
             Log.e(ProfileHook.TAG,"OS1 client hook skipped for "+p.packageName,error);
         }
         if("com.miui.home".equals(p.packageName)) installLauncherDisplay(p);
+        if("com.android.systemui".equals(p.packageName)) installSystemUiGuard(p);
+    }
+
+    // Notification black-screen fix (logcat-verified 1.1.7): a module-clone
+    // notification makes SystemUI ToastUI call
+    // createContextAsUser(moduleUser) for its own package, which is not
+    // installed for that user -> IllegalStateException "Own package not
+    // found" -> SystemUI crashes -> keyguard/black screen, unlock returns
+    // to the clone. Map module slots to owner for SystemUI's own context
+    // creation only; fail-safe keeps original behavior on any error.
+    private static void installSystemUiGuard(PackageContext p){
+        try{
+            Class<?> contextImpl=HookReflect.findClass("android.app.ContextImpl",p.classLoader);
+            HookReflect.findAndHookMethod(contextImpl,"createContextAsUser",UserHandle.class,int.class,new HookCallback(){
+                @Override protected void beforeHookedMethod(Param m){
+                    try{
+                        if(!(m.args[0] instanceof UserHandle))return;
+                        Object id=HookReflect.callMethod(m.args[0],"getIdentifier");
+                        if(id instanceof Integer&&CloneSlots.allowed((Integer)id)){
+                            Constructor<?> ctor=UserHandle.class.getConstructor(int.class);
+                            m.args[0]=ctor.newInstance(0);
+                        }
+                    }catch(Throwable ignored){ /* keep original user */ }
+                }
+            });
+            Hooks.log(ProfileHook.TAG+": OS1 SystemUI context guard ready");
+        }catch(Throwable e){Log.e(ProfileHook.TAG,"SystemUI context guard skipped",e);}
     }
 
     private static int userOf(Object item){

@@ -103,6 +103,91 @@ public final class ProfileControl {
         System.out.println("空间 "+id+" 已停止 "+stopped+"/"+targets.size()+" 个分身应用。");
         if(failures.length()>0)throw new IllegalStateException("部分停止失败：\n"+failures);
     }
+    // ---- External storage dirs / media sync / launcher refresh ----
+    // Device evidence: /data/media/998 existed with only Android/, no
+    // DCIM/Pictures/Download; apps could not write external storage and
+    // search history was lost. Create standard dirs with the space media
+    // owner (uid read from the space root) and setgid 0770 like Android/.
+    static int mediaOwner(int id){
+        try{return android.system.Os.stat("/data/media/"+id).st_uid;}catch(Exception e){return id*100000+1023;}
+    }
+    static void ensureStorageDirs(int id){
+        if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)return;
+        int owner=mediaOwner(id);
+        for(String name:new String[]{"DCIM","Pictures","Download","Documents","Movies","Music","Android/data","Android/media","Android/obb"}){
+            File dir=new File("/data/media/"+id+"/"+name);
+            try{
+                if(!dir.exists())dir.mkdirs();
+                android.system.Os.chown(dir.getPath(),owner,owner);
+                android.system.Os.chmod(dir.getPath(),02770);
+            }catch(Exception e){System.err.println("ensureStorageDirs "+dir+": "+e);}
+        }
+    }
+    static void restartLauncher(){
+        // Remark realtime: launcher binds icon titles once; killing
+        // com.miui.home makes it rebind with the new remark. Fail-safe.
+        File[] procs=new File("/proc").listFiles();
+        if(procs==null)return;
+        for(File proc:procs){
+            try{
+                int pid=Integer.parseInt(proc.getName());
+                byte[] raw=java.nio.file.Files.readAllBytes(new File(proc,"cmdline").toPath());
+                String cmd=new String(raw,java.nio.charset.StandardCharsets.UTF_8).split("\0")[0];
+                if("com.miui.home".equals(cmd)){
+                    android.os.Process.killProcess(pid);
+                    System.out.println("桌面已刷新（重启 com.miui.home pid="+pid+"），备注名立即生效。");
+                    return;
+                }
+            }catch(Exception ignored){}
+        }
+        System.out.println("未找到桌面进程，备注将在桌面下次重启后生效。");
+    }
+    static long[] syncTree(File src,File dst,int owner){
+        long[] stats=new long[3]; // files, bytes, failures
+        File[] children=src.listFiles();
+        if(children==null)return stats;
+        for(File child:children){
+            File target=new File(dst,child.getName());
+            try{
+                if(child.isDirectory()){
+                    if(!target.exists())target.mkdirs();
+                    android.system.Os.chown(target.getPath(),owner,owner);
+                    android.system.Os.chmod(target.getPath(),02770);
+                    long[] sub=syncTree(child,target,owner);
+                    stats[0]+=sub[0];stats[1]+=sub[1];stats[2]+=sub[2];
+                }else if(child.isFile()){
+                    if(target.exists()&&target.length()==child.length())continue; // incremental skip
+                    try(InputStream in=new FileInputStream(child);OutputStream out=new FileOutputStream(target)){
+                        byte[] buf=new byte[131072];int n;
+                        while((n=in.read(buf))>0)out.write(buf,0,n);
+                    }
+                    target.setLastModified(child.lastModified());
+                    android.system.Os.chown(target.getPath(),owner,owner);
+                    android.system.Os.chmod(target.getPath(),0660);
+                    stats[0]++;stats[1]+=child.length();
+                }
+            }catch(Exception e){stats[2]++;System.err.println("sync "+child+": "+e);}
+        }
+        return stats;
+    }
+    static void syncMedia(int id)throws Exception{
+        if(id==CloneSlots.STOCK||id==0)throw new IllegalArgumentException("同步目标只能是模块空间 998.."+CloneSlots.MIN_ACTIVE+"，不碰 999/主空间。");
+        Properties p=CloneRegistry.read();verify(id,p,true);
+        ensureStorageDirs(id);
+        int owner=mediaOwner(id);
+        long files=0,bytes=0,failures=0;
+        for(String name:new String[]{"DCIM","Pictures"}){
+            long[] s=syncTree(new File("/data/media/0/"+name),new File("/data/media/"+id+"/"+name),owner);
+            files+=s[0];bytes+=s[1];failures+=s[2];
+        }
+        // Trigger rescan: force-stop the media provider for this user so
+        // its next query rescans; pm/cmd shell channel is broken on device.
+        try{forceStop("com.android.providers.media.module",id);}catch(Exception ignored){}
+        try{forceStop("com.android.providers.media",id);}catch(Exception ignored){}
+        System.out.println("媒体同步完成：空间 "+id+" 新增/更新 "+files+" 个文件，"
+            +String.format(java.util.Locale.ROOT,"%.1f",bytes/1048576.0)+" MB，失败 "+failures
+            +"。已触发媒体重扫，稍等片刻在分身相册/应用里查看。");
+    }
     public static void main(String[] a){
         try{
             if(android.os.Process.myUid()!=0)throw new SecurityException("Root required");
@@ -141,6 +226,7 @@ public final class ProfileControl {
                 pkg(a[1]);int id=id(a[2]);ready();
                 if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 由系统双开管理，请在系统双开里创建；本工具只创建模块槽位。");
                 Bundle result=ProfileRpc.call("add",a[1],id);
+                ensureStorageDirs(result.getInt("user"));
                 System.out.println("Clone created: "+a[1]+" user="+result.getInt("user")+(result.getInt("user")!=id?"（空间 "+id+" 不可用，已自动顺延）":""));
             }else if(cmd.equals("remove")){
                 pkg(a[1]);int id=id(a[2]);ready();
@@ -177,8 +263,10 @@ public final class ProfileControl {
                 pkg(a[1]);int id=id(a[2]);
                 if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 不使用模块备注。");
                 String value="-".equals(a[3])?"":new String(java.util.Base64.getDecoder().decode(a[3]),java.nio.charset.StandardCharsets.UTF_8);
+                String old=CloneNotes.get(a[1],id);
                 CloneNotes.set(a[1],id,value);
                 System.out.println("备注已同步到桌面："+a[1]+" 空间 "+id);
+                if(!old.equals(value))restartLauncher();
             }else if(cmd.equals("perm-state")||cmd.equals("perm-set")){
                 pkg(a[1]);int id=id(a[2]);ready();
                 if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 权限由系统双开管理。");
@@ -186,13 +274,15 @@ public final class ProfileControl {
                     ?ProfileRpc.call("perm-state",a[1],id)
                     :ProfileRpc.call("perm-set",a[1],id,a[3]+":"+a[4]);
                 System.out.print(result.getString("permState"));
+            }else if(cmd.equals("sync-media")){
+                int id=id(a[1]);ready();syncMedia(id);
             }else if(cmd.equals("stop-space")){
                 int id=id(a[1]);ready();stopSpace(id);
             }else if(cmd.equals("boot-spaces")){
                 Properties p=CloneRegistry.read();
                 for(String k:new TreeSet<>(p.stringPropertyNames()))if(k.startsWith("space.")){
                     int id=id(k.substring(6));
-                    try{verify(id,p,true);ProfileRpc.call("boot",null,id);System.out.println("booted "+id);}
+                    try{verify(id,p,true);ProfileRpc.call("boot",null,id);ensureStorageDirs(id);System.out.println("booted "+id);}
                     catch(Exception e){System.err.println(k+": "+e);}
                 }
             }else throw new IllegalArgumentException("Unknown command or wrong arguments; use help");
