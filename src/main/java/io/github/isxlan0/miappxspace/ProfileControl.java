@@ -169,6 +169,12 @@ public final class ProfileControl {
                 launch(a[1],id);
             }else if(cmd.equals("stop")){
                 pkg(a[1]);int id=id(a[2]);ready();stop(a[1],id);
+            }else if(cmd.equals("note")){
+                pkg(a[1]);int id=id(a[2]);
+                if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 不使用模块备注。");
+                String value="-".equals(a[3])?"":new String(java.util.Base64.getDecoder().decode(a[3]),java.nio.charset.StandardCharsets.UTF_8);
+                CloneNotes.set(a[1],id,value);
+                System.out.println("备注已同步到桌面："+a[1]+" 空间 "+id);
             }else if(cmd.equals("stop-space")){
                 int id=id(a[1]);ready();stopSpace(id);
             }else if(cmd.equals("boot-spaces")){

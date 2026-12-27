@@ -411,7 +411,7 @@ public final class MainActivity extends Activity {
         input.setText(cloneNote(app.packageName, id));
         input.setSelection(input.getText().length());
         new AlertDialog.Builder(this).setTitle("备注「" + label + "」空间 " + id)
-            .setMessage("备注只显示在本管理器列表里，不改系统应用名和桌面图标。")
+            .setMessage("备注会同步显示到桌面分身图标名称（重启桌面或手机后生效），不改系统应用名。")
             .setView(input)
             .setPositiveButton("保存", (d, w) -> {
                 String value = input.getText().toString().trim();
@@ -420,14 +420,20 @@ public final class MainActivity extends Activity {
                 else editor.putString(app.packageName + "@" + id, value);
                 editor.apply();
                 renderAppRows();
-                toast(value.isEmpty() ? "备注已清除" : "备注已保存：" + value);
+                syncNote(app.packageName, id, value);
             })
             .setNeutralButton("清除备注", (d, w) -> {
                 cloneNotes().edit().remove(app.packageName + "@" + id).apply();
                 renderAppRows();
-                toast("备注已清除");
+                syncNote(app.packageName, id, "");
             })
             .setNegativeButton("取消", null).show();
+    }
+    private void syncNote(String pkg, int id, String value) {
+        String encoded = value.isEmpty() ? "-"
+            : android.util.Base64.encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                android.util.Base64.NO_WRAP);
+        runMiapp("note " + pkg + " " + id + " " + encoded, "同步备注到桌面");
     }
     private boolean riskyRootTool(ApplicationInfo app, String label) {
         String pkg = app.packageName.toLowerCase(java.util.Locale.ROOT);
