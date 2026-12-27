@@ -60,5 +60,6 @@ final class CloneNotes {
         FILE.setReadable(true, false);
         FILE.setLastModified(System.currentTimeMillis());
         Registry.DIR.setExecutable(true, false);
+        Registry.DIR.setReadable(true, false);
     }
 }

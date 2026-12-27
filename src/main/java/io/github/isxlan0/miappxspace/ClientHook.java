@@ -105,6 +105,16 @@ final class ClientHook {
         // with the remark while this hook's package lookup missed (or
         // the notes file is unreadable here); never suffix a remark.
         if(CloneNotes.isNoteForUser(stripped,user))return stripped;
+        // 1.1.14: isNoteForUser still missed on device (notes file
+        // unreadable from the launcher / stale cache), leaving
+        // "remark\u00b7998". A DB title that already carries the space
+        // suffix and whose stripped form ends in a digit is a remark
+        // name plus our suffix, not an original label: drop the tail
+        // unconditionally. Original labels ending in a digit are rare
+        // and still keep the clone badge for distinction.
+        if(!stripped.equals(base)&&stripped.length()>0
+                &&Character.isDigit(stripped.charAt(stripped.length()-1)))
+            return stripped;
         return stripped+"\u00b7"+user;
     }
     private static int itemUserId(Object item){
