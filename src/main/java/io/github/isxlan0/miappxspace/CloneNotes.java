@@ -15,8 +15,10 @@ final class CloneNotes {
         try {
             // Stamp includes length: mtime alone has coarse granularity
             // and a same-second remark edit was served stale from cache.
-            String stamp = FILE.lastModified() + ":" + FILE.length();
-            if (cache == null || !stamp.equals(cacheStamp)) {
+            // No cache: remark edits must be seen on the very next title
+            // bind; stamp-based caching served stale remarks on device
+            // even after the launcher restarted (1.1.10).
+            if (true) {
                 Properties p = new Properties();
                 if (FILE.isFile()) try (InputStream in = new FileInputStream(FILE)) { p.load(in); }
                 cache = p; cacheStamp = stamp;

@@ -157,6 +157,35 @@ public final class MainActivity extends Activity {
         managerList = column();
         card.addView(managerList, new LinearLayout.LayoutParams(-1, -2));
         renderAppRows();
+        loadPersistentNotes();
+    }
+    // Remarks are authoritative in the module registry dir (survive
+    // upgrades that clear manager data, device-verified remark loss);
+    // SharedPreferences is only a render cache synced from that file.
+    // If the file is empty but prefs hold remarks, migrate them up.
+    private void loadPersistentNotes() {
+        suAsync("notes-list", result -> {
+            if (result.startsWith("ERROR:")) return;
+            java.util.Map<String,String> file = new java.util.HashMap<>();
+            for (String line : result.split("\n")) {
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                try { file.put(line.substring(0, eq), new String(android.util.Base64.decode(line.substring(eq + 1), android.util.Base64.DEFAULT), java.nio.charset.StandardCharsets.UTF_8)); }
+                catch (Exception ignored) {}
+            }
+            if (file.isEmpty() && !cloneNotes().getAll().isEmpty()) {
+                for (java.util.Map.Entry<String, ?> e : cloneNotes().getAll().entrySet()) {
+                    String[] parts = e.getKey().split("@");
+                    if (parts.length == 2) syncNote(parts[0], Integer.parseInt(parts[1]), String.valueOf(e.getValue()));
+                }
+                return;
+            }
+            android.content.SharedPreferences.Editor editor = cloneNotes().edit();
+            editor.clear();
+            for (java.util.Map.Entry<String,String> e : file.entrySet()) editor.putString(e.getKey(), e.getValue());
+            editor.apply();
+            renderAppRows();
+        });
     }
     private java.util.List<ApplicationInfo> thirdPartyApps() {
         if (appCache != null) return appCache;

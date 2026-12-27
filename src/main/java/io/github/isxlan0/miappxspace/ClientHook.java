@@ -119,6 +119,18 @@ final class ClientHook {
             Object cn=HookReflect.callMethod(item,"getComponentName");
             if(cn!=null){ Object v=HookReflect.callMethod(cn,"getPackageName"); if(v!=null)return v.toString(); }
         }catch(Throwable ignored){}
+        // ShortcutInfo may only carry the launch intent; without the
+        // package the remark lookup misses and only the suffix shows,
+        // so remark edits appear to need a clone rebuild (1.1.10).
+        try{
+            Object intent=HookReflect.getObjectField(item,"intent");
+            if(intent!=null){
+                Object cn=HookReflect.callMethod(intent,"getComponent");
+                if(cn!=null){ Object v=HookReflect.callMethod(cn,"getPackageName"); if(v!=null)return v.toString(); }
+                Object v=HookReflect.callMethod(intent,"getPackage");
+                if(v!=null)return v.toString();
+            }
+        }catch(Throwable ignored){}
         return packageOf(item);
     }
 

@@ -227,6 +227,10 @@ final class ProfileBackend {
                 int code=Class.forName("android.app.AppOpsManager").getField(opName).getInt(null);
                 Object appops=service("appops","com.android.internal.app.IAppOpsService");
                 Reflect.call(appops,"setMode",code,appUid(pkg,id),pkg,on?0:1);
+                // Per-uid mode wins over per-package mode in checkOperation;
+                // MIUI may hold an allow uid-mode, so set both (1.1.11:
+                // storage/media switches still would not close).
+                try{Reflect.call(appops,"setUidMode",code,appUid(pkg,id),on?0:1);}catch(Throwable ignored){}
             }catch(Throwable e){errors.append(opName).append(": ").append(e).append("; ");android.util.Log.e(ProfileHook.TAG,opName+" setMode failed",e);}
         }
         if("notify".equals(key)){
@@ -271,6 +275,8 @@ final class ProfileBackend {
                 Object appops=service("appops","com.android.internal.app.IAppOpsService");
                 Object mode=Reflect.call(appops,"checkOperation",code,appUid(pkg,id),pkg);
                 if(mode instanceof Integer&&((Integer)mode==1||(Integer)mode==2))return false;
+                try{Object um=Reflect.call(appops,"getUidMode",code,appUid(pkg,id));
+                    if(um instanceof Integer&&((Integer)um==1||(Integer)um==2))return false;}catch(Throwable ignored){}
             }catch(Throwable ignored){}
         }
         return true;
@@ -309,9 +315,38 @@ final class ProfileBackend {
             return "MediaProvider补装失败:"+e+"; ";
         }
     }
+    // Clone-profile external volume may never be FUSE-mounted: scan_file
+    // then fails "Volume external_primary not found" (device-verified
+    // 1.1.10) and the gallery stays empty. StorageManagerService mounts
+    // a user's emulated storage in onUnlockUser; module profiles are
+    // started but apparently not unlocked through that path (999 is
+    // handled by MIUI). Ask the local mount service to unlock/remount
+    // this module user only. Fail-safe: log and continue.
+    static String ensureStorageMounted(int id){
+        if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)return "";
+        StringBuilder log=new StringBuilder();
+        try{
+            Object binder=Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,"mount");
+            if(binder==null)return "mount服务不可用; ";
+            for(String m:new String[]{"onUnlockUser","completeUnlockUser","maybeRemountVolumes"}){
+                try{
+                    java.lang.reflect.Method mm=binder.getClass().getDeclaredMethod(m,int.class);
+                    mm.setAccessible(true);mm.invoke(binder,id);
+                    log.append(m).append(" ok; ");
+                }catch(Throwable e){log.append(m).append("失败:").append(e.getCause()!=null?e.getCause():e).append("; ");}
+            }
+            // Give vold/FUSE a moment to mount before scanning.
+            try{Thread.sleep(800);}catch(InterruptedException ignored){}
+        }catch(Throwable e){
+            android.util.Log.e(ProfileHook.TAG,"ensureStorageMounted "+id+" failed",e);
+            log.append("卷挂载失败:").append(e).append("; ");
+        }
+        return log.toString();
+    }
     static String scanMedia(int id){
         StringBuilder log=new StringBuilder();
         log.append(ensureMediaProvider(id));
+        log.append(ensureStorageMounted(id));
         try{
             Object thread=Class.forName("android.app.ActivityThread").getMethod("currentActivityThread").invoke(null);
             Object context=Reflect.call(thread,"getSystemContext");
@@ -367,7 +402,7 @@ final class ProfileBackend {
         }
         if("boot".equals(op)){
             if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");
-            verify(id,p);boot(id);markSetupComplete(id);ensureMediaProvider(id);out.putInt("user",id);return;
+            verify(id,p);boot(id);markSetupComplete(id);ensureMediaProvider(id);ensureStorageMounted(id);out.putInt("user",id);return;
         }
         if("create-space".equals(op)){
             if(id==CloneSlots.STOCK||!CloneSlots.allowed(id))throw new IllegalArgumentException("新增空间只允许 998.."+CloneSlots.MIN_ACTIVE+"；999 由系统双开服务创建。");

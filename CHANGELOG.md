@@ -2,6 +2,14 @@
 
 最新版本放在最前面。发布新版本时，在顶部增加版本段落，同时提高版本号和 versionCode；更新内容使用 Markdown 编写，小节标题使用三级标题。
 
+## 1.1.11
+versionCode: 10111
+
+- 媒体卷挂载：MediaProvider 已补装但 scan_file 报 Volume external_primary not found、相册仍空，真因是克隆 profile 外部卷未 FUSE 挂载。开机启动/同步重扫前请本地 mount 服务对模块空间执行 onUnlockUser/completeUnlockUser/maybeRemountVolumes 再扫描，只碰模块空间、不碰 999/主空间卷，失败如实写入同步结果。
+- 存储/照片开关仍关不了修复：AppOp 关闭同时设置 per-package 与 per-uid 模式（uid 模式优先于包模式，MIUI 可能持有 allow 的 uid 模式），状态判断同时查 checkOperation 与 getUidMode。
+- 备注刷新修复：改备注桌面闪但标题不更新、重建才生效。桌面备注读取取消缓存、ShortcutInfo 包名从启动 Intent 兜底解析（此前包名取不到导致备注查找落空只显示后缀），保存备注无条件重启桌面。
+- 备注持久化：备注以模块登记目录 notes.properties 为准，管理器启动读回同步到本地缓存，旧备注自动迁移上行；刷机升级清管理器数据不再丢备注。
+
 ## 1.1.10
 versionCode: 10110
 

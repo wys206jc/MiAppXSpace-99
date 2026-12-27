@@ -286,7 +286,16 @@ public final class ProfileControl {
                 String old=CloneNotes.get(a[1],id);
                 CloneNotes.set(a[1],id,value);
                 System.out.println("备注已同步到桌面："+a[1]+" 空间 "+id);
-                if(!old.equals(value))restartLauncher();
+                // Always restart: even when the file already held the
+                // value, the launcher may still show the old title.
+                restartLauncher();
+            }else if(cmd.equals("notes-list")){
+                // Authoritative remarks live in the registry dir and
+                // survive module upgrades; manager prefs are only a cache.
+                java.util.Properties notes=new java.util.Properties();
+                if(CloneNotes.FILE.isFile())try(java.io.InputStream in=new java.io.FileInputStream(CloneNotes.FILE)){notes.load(in);}
+                for(String k:new TreeSet<>(notes.stringPropertyNames()))
+                    System.out.println(k+"="+java.util.Base64.getEncoder().encodeToString(notes.getProperty(k).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             }else if(cmd.equals("perm-state")||cmd.equals("perm-set")){
                 pkg(a[1]);int id=id(a[2]);ready();
                 if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 权限由系统双开管理。");
