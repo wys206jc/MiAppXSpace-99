@@ -70,7 +70,10 @@ final class ClientHook {
         try{ Object v=HookReflect.callMethod(item,"getUserId"); if(v instanceof Integer)return (Integer)v; }catch(Throwable ignored){}
         try{
             Object u=HookReflect.callMethod(item,"getUser");
-            if(u instanceof UserHandle)return ((UserHandle)u).getIdentifier();
+            if(u instanceof UserHandle){
+                Object id=HookReflect.callMethod(u,"getIdentifier"); // hidden API
+                if(id instanceof Integer)return (Integer)id;
+            }
         }catch(Throwable ignored){}
         return userOf(item);
     }
