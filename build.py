@@ -18,7 +18,7 @@ ANDROID = SDK / 'platforms/android-33/android.jar'
 # references out of the Android 13 compile.
 EXCLUDED_SOURCES = {
     'AccountResetUi.java', 'BindingCache.java', 'CallingRelations.java',
-    'DexModel.java', 'DisplayHooks.java', 'JavaBindings.java',
+    'DexModel.java', 'JavaBindings.java',
     'JavaPrepare.java', 'LauncherCleanup.java', 'LauncherCleanupPolicy.java',
     'LauncherTitles.java', 'ManagementHooks.java', 'ManagementIntent.java',
     'ManagementRouting.java', 'NativePages.java', 'NativePatterns.java',

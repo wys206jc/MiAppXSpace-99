@@ -54,6 +54,11 @@ final class DisplayHooks {
         ActivityInfo copy=new ActivityInfo(original);copy.nonLocalizedLabel=displayLabel(copy.packageName,id);
         copy.applicationInfo=app(original.applicationInfo,id);return copy;
     }
+    static PackageInfo copyPackage(PackageInfo original){
+        android.os.Parcel parcel=android.os.Parcel.obtain();
+        try{original.writeToParcel(parcel,0);parcel.setDataPosition(0);return PackageInfo.CREATOR.createFromParcel(parcel);}
+        finally{parcel.recycle();}
+    }
     static void install(ClassLoader loader)throws Throwable{
         Class<?> packages=HookReflect.findClass("com.android.server.pm.PackageManagerService$IPackageManagerImpl",loader);
         for(String method:new String[]{"getApplicationInfo","getActivityInfo","getPackageInfo"})Hooks.hookAllMethods(Reflect.declaringClass(packages,method),method,new HookCallback(){
@@ -63,7 +68,7 @@ final class DisplayHooks {
                     Object value=m.getResult();ApplicationInfo info=value instanceof ActivityInfo?((ActivityInfo)value).applicationInfo:value instanceof PackageInfo?((PackageInfo)value).applicationInfo:value instanceof ApplicationInfo?(ApplicationInfo)value:null;
                     if(info==null||!isModuleClone(info.uid/100000)||!uiCaller())return;
                     int id=info.uid/100000;
-                    if(value instanceof PackageInfo){PackageInfo copy=ManagementHooks.copy((PackageInfo)value);copy.applicationInfo=app(info,id);m.setResult(copy);}
+                    if(value instanceof PackageInfo){PackageInfo copy=copyPackage((PackageInfo)value);copy.applicationInfo=app(info,id);m.setResult(copy);}
                     else m.setResult(value instanceof ActivityInfo?activity((ActivityInfo)value,id):app(info,id));
                 }catch(Throwable ignored){/* original result stands */}
             }
