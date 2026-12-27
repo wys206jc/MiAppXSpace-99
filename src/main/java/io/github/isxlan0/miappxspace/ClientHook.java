@@ -21,6 +21,15 @@ import java.lang.reflect.Constructor;
  */
 final class ClientHook {
     static void install(PackageContext p){
+        // NEVER teach securitycore/securitycenter about module slots:
+        // securitycore owns the stock dual-app list; when it saw a 998
+        // clone deletion as an XSpace removal it dropped the package from
+        // the dual-app list and the post-reboot reconciliation deleted the
+        // 999 clone of the same package (verified on device, 1.1.5).
+        if("com.miui.securitycore".equals(p.packageName)||"com.miui.securitycenter".equals(p.packageName)){
+            Hooks.log(ProfileHook.TAG+": OS1 client hook intentionally skipped for "+p.packageName);
+            return;
+        }
         try{
             Class<?> xspace=HookReflect.findClass("miui.securityspace.XSpaceUserHandle",p.classLoader);
             HookReflect.findAndHookMethod(xspace,"isXSpaceUserId",int.class,new HookCallback(){
@@ -51,8 +60,14 @@ final class ClientHook {
 
     private static void installLauncherDisplay(PackageContext p){
         try{
-            Class<?> item=HookReflect.findClass("android.content.pm.PackageItemInfo",p.classLoader);
-            HookReflect.findAndHookMethod(item,"loadLabel",PackageManager.class,new HookCallback(){
+            // MiuiHome calls ApplicationInfo/ActivityInfo.loadLabel, which
+            // override PackageItemInfo.loadLabel; hooking the base class
+            // (1.1.5) was bypassed by virtual dispatch. Hook both concrete
+            // classes; the guard prevents double suffix when ActivityInfo
+            // delegates to ApplicationInfo. Icon badge: MiuiHome already
+            // badges non-owner icons (IconCache.createBadgedIconBitmap),
+            // so no loadIcon hook (avoids double badges).
+            HookCallback labelHook=new HookCallback(){
                 @Override protected void afterHookedMethod(Param m){
                     try{
                         if(!(m.getResult() instanceof CharSequence))return;
@@ -60,24 +75,18 @@ final class ClientHook {
                         if(!CloneSlots.allowed(user))return;
                         String note=CloneNotes.get(packageOf(m.thisObject),user);
                         String base=m.getResult().toString();
+                        if(!note.isEmpty()&&base.equals(note))return;
+                        if(base.endsWith("\u00b7"+user))return;
                         m.setResult(note.isEmpty()?base+"\u00b7"+user:note);
                     }catch(Throwable ignored){ /* keep original label */ }
                 }
-            });
-            HookReflect.findAndHookMethod(item,"loadIcon",PackageManager.class,new HookCallback(){
-                @Override protected void afterHookedMethod(Param m){
-                    try{
-                        if(!(m.getResult() instanceof Drawable))return;
-                        int user=userOf(m.thisObject);
-                        if(!CloneSlots.allowed(user))return;
-                        PackageManager pm=(PackageManager)m.args[0];
-                        Constructor<UserHandle> ctor=UserHandle.class.getDeclaredConstructor(int.class);
-                        ctor.setAccessible(true);
-                        Drawable badged=pm.getUserBadgedIcon((Drawable)m.getResult(),ctor.newInstance(user));
-                        if(badged!=null)m.setResult(badged);
-                    }catch(Throwable ignored){ /* keep original icon */ }
-                }
-            });
+            };
+            for(String cls:new String[]{"android.content.pm.ApplicationInfo","android.content.pm.ActivityInfo"}){
+                try{
+                    Class<?> item=HookReflect.findClass(cls,p.classLoader);
+                    HookReflect.findAndHookMethod(item,"loadLabel",PackageManager.class,labelHook);
+                }catch(Throwable e){Log.e(ProfileHook.TAG,"label hook skipped "+cls,e);}
+            }
             Hooks.log(ProfileHook.TAG+": OS1 launcher label/badge hooks ready");
         }catch(Throwable error){
             Log.e(ProfileHook.TAG,"OS1 launcher display hooks skipped",error);

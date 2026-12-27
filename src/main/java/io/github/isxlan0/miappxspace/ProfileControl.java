@@ -141,17 +141,21 @@ public final class ProfileControl {
                 pkg(a[1]);int id=id(a[2]);ready();
                 if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 由系统双开管理，请在系统双开里创建；本工具只创建模块槽位。");
                 Bundle result=ProfileRpc.call("add",a[1],id);
-                System.out.println("Clone created: "+a[1]+" user="+result.getInt("user"));
+                System.out.println("Clone created: "+a[1]+" user="+result.getInt("user")+(result.getInt("user")!=id?"（空间 "+id+" 不可用，已自动顺延）":""));
             }else if(cmd.equals("remove")){
                 pkg(a[1]);int id=id(a[2]);ready();
                 if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 由系统双开管理，本工具不删除。");
-                ProfileRpc.call("remove",a[1],id);
+                Bundle result=ProfileRpc.call("remove",a[1],id);
                 System.out.println("Clone removed: "+a[1]+" user="+id);
+                String check=result.getString("stockCheck");
+                if(check!=null&&!check.isEmpty())System.out.println("999复查: "+check);
             }else if(cmd.equals("remove-space")){
                 int id=id(a[1]);ready();
                 if(id==CloneSlots.STOCK)throw new IllegalArgumentException("Never removes the stock profile 999");
-                ProfileRpc.call("remove-space",null,id);
+                Bundle result=ProfileRpc.call("remove-space",null,id);
                 System.out.println("Space removed: "+id);
+                String check=result.getString("stockCheck");
+                if(check!=null&&!check.trim().isEmpty())System.out.println("999复查:\n"+check.trim());
             }else if(cmd.equals("recover")){
                 int id=id(a[1]);Properties p=CloneRegistry.read();
                 if(id==999||!p.containsKey("pending."+id))throw new IllegalArgumentException("No module creation pending for this ID");
@@ -175,6 +179,13 @@ public final class ProfileControl {
                 String value="-".equals(a[3])?"":new String(java.util.Base64.getDecoder().decode(a[3]),java.nio.charset.StandardCharsets.UTF_8);
                 CloneNotes.set(a[1],id,value);
                 System.out.println("备注已同步到桌面："+a[1]+" 空间 "+id);
+            }else if(cmd.equals("perm-state")||cmd.equals("perm-set")){
+                pkg(a[1]);int id=id(a[2]);ready();
+                if(id==CloneSlots.STOCK)throw new IllegalArgumentException("系统分身 999 权限由系统双开管理。");
+                Bundle result=cmd.equals("perm-state")
+                    ?ProfileRpc.call("perm-state",a[1],id)
+                    :ProfileRpc.call("perm-set",a[1],id,a[3]+":"+a[4]);
+                System.out.print(result.getString("permState"));
             }else if(cmd.equals("stop-space")){
                 int id=id(a[1]);ready();stopSpace(id);
             }else if(cmd.equals("boot-spaces")){

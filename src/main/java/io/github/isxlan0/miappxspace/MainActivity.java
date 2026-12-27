@@ -225,6 +225,9 @@ public final class MainActivity extends Activity {
         Button note = smallButton("备注");
         note.setOnClickListener(v -> editNote(app, label, id));
         row.addView(note, new LinearLayout.LayoutParams(0, -2, 1));
+        Button perm = smallButton("权限");
+        perm.setOnClickListener(v -> editPerms(app, label, id));
+        row.addView(perm, new LinearLayout.LayoutParams(0, -2, 1));
         Button remove = smallButton("删除");
         remove.setOnClickListener(v -> confirmRemove(app, shownName, id));
         row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
@@ -405,6 +408,64 @@ public final class MainActivity extends Activity {
         String note = cloneNote(pkg, id);
         return note.isEmpty() ? label : note;
     }
+    private static final String[][] PERM_DEFS = {
+        {"notify", "通知"}, {"installed", "获取已安装应用"}, {"storage", "读取存储"},
+        {"media", "读取照片/视频"}, {"camera", "相机"}, {"mic", "麦克风"},
+        {"location", "定位"}, {"contacts", "通讯录"},
+    };
+    private void suAsync(String args, java.util.function.Consumer<String> done) {
+        Thread worker = new Thread(() -> {
+            String output;
+            try { output = su("/data/adb/modules/miapp_xspace/bin/miapp " + args); }
+            catch (Exception e) { output = "ERROR:" + e.getMessage(); }
+            final String result = output;
+            statusHandler.post(() -> done.accept(result));
+        }, "MiApp-perm");
+        worker.setDaemon(true); worker.start();
+    }
+    private void editPerms(ApplicationInfo app, String label, int id) {
+        toast("读取权限状态…");
+        suAsync("perm-state " + app.packageName + " " + id, state -> {
+            if (state.startsWith("ERROR:")) { toast("读取权限失败：" + state.substring(6)); return; }
+            java.util.Map<String, Boolean> current = new java.util.HashMap<>();
+            for (String line : state.split("\n")) {
+                String[] kv = line.trim().split("=");
+                if (kv.length == 2) current.put(kv[0], "1".equals(kv[1]));
+            }
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(20), dp(8), dp(20), dp(8));
+            for (String[] def : PERM_DEFS) {
+                android.widget.Switch toggle = new android.widget.Switch(this);
+                toggle.setText(def[1]);
+                toggle.setTextSize(15);
+                toggle.setChecked(Boolean.TRUE.equals(current.get(def[0])));
+                toggle.setOnCheckedChangeListener((v, on) -> {
+                    toggle.setEnabled(false);
+                    suAsync("perm-set " + app.packageName + " " + id + " " + def[0] + " " + (on ? 1 : 0), result -> {
+                        toggle.setEnabled(true);
+                        if (result.startsWith("ERROR:")) {
+                            toggle.setChecked(!on);
+                            toast(def[1] + (on ? "授权" : "撤销") + "失败：" + result.substring(6));
+                        } else {
+                            // Read back actual state from the system.
+                            for (String line : result.split("\n")) {
+                                String[] kv = line.trim().split("=");
+                                if (kv.length == 2 && kv[0].equals(def[0]))
+                                    toggle.setChecked("1".equals(kv[1]));
+                            }
+                            toast(def[1] + (on ? "已开启" : "已关闭") + "（空间 " + id + "）");
+                        }
+                    });
+                });
+                box.addView(toggle);
+            }
+            new AlertDialog.Builder(this).setTitle("权限「" + label + "」空间 " + id)
+                .setMessage("只改这个分身的权限，不影响主应用和系统分身 999。应用没声明的权限开关可能不生效。")
+                .setView(box)
+                .setPositiveButton("完成", null).show();
+        });
+    }
     private void editNote(ApplicationInfo app, String label, int id) {
         EditText input = new EditText(this);
         input.setHint("备注名，留空清除");
@@ -464,13 +525,13 @@ public final class MainActivity extends Activity {
         if (target < 0) { toast("这个应用的分身槽位已用完"); return; }
         final int slot = target;
         new AlertDialog.Builder(this).setTitle("新建分身")
-            .setMessage("为「" + label + "」在空间 " + slot + " 创建分身？数据与主应用和系统分身 999 完全隔离。")
+            .setMessage("为「" + label + "」创建分身（优先空间 " + slot + "，刚删除的空间会自动顺延到下一个可用空间，不用重启）？数据与主应用和系统分身 999 完全隔离，通知默认开启。")
             .setPositiveButton("创建", (d, w) -> runMiapp("create " + app.packageName + " " + slot, "创建 " + label + " 分身 " + slot))
             .setNegativeButton("取消", null).show();
     }
     private void confirmRemove(ApplicationInfo app, String label, int id) {
         new AlertDialog.Builder(this).setTitle("删除分身")
-            .setMessage("删除「" + label + "」在空间 " + id + " 的分身？该分身的全部数据会被清除，不能恢复。系统分身 999 不受影响。")
+            .setMessage("删除「" + label + "」在空间 " + id + " 的分身？该分身的全部数据会被清除，不能恢复。删除后会自动复查系统分身 999 的同名分身是否完好。")
             .setPositiveButton("删除", (d, w) -> {
                 pendingCleanup = () -> cloneNotes().edit().remove(app.packageName + "@" + id).apply();
                 runMiapp("remove " + app.packageName + " " + id, "删除 " + label + " 分身 " + id);

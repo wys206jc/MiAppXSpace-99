@@ -86,7 +86,8 @@ final class ProfileBackend {
                 Bundle result=new Bundle();long identity=0;boolean cleared=false;
                 try{
                     data.enforceInterface(ProfileRpc.TOKEN);
-                    String op=data.readString(),pkg=data.readString();int id=data.readInt();data.enforceNoDataAvail();
+                    String op=data.readString(),pkg=data.readString();int id=data.readInt();
+                    String extra=data.dataAvail()>0?data.readString():null;data.enforceNoDataAvail();
                     boolean readonly="spaces".equals(op);
                     // OS1 v1: mutations only from root (manager via su) or
                     // SecurityCore. Notification-policy ops are not offered.
@@ -101,9 +102,9 @@ final class ProfileBackend {
                             result.putIntArray("ids",spaces(CloneRegistry.read()));
                             result.putString("version",BuildConfig.VERSION_NAME);
                         }
-                        else if("instances".equals(op)||"stock-instance".equals(op)||"module-instances".equals(op))execute(op,pkg,id,CloneRegistry.read(),result);
+                        else if("instances".equals(op)||"stock-instance".equals(op)||"module-instances".equals(op)||"perm-state".equals(op))execute(op,pkg,id,extra,CloneRegistry.read(),result);
                         else try(FileOutputStream out=new FileOutputStream(new File(Registry.DIR,"profile-control.lock"),true);FileLock lock=out.getChannel().lock()){
-                            execute(op,pkg,id,CloneRegistry.read(),result);
+                            execute(op,pkg,id,extra,CloneRegistry.read(),result);
                         }
                     }
                 }catch(Throwable e){
@@ -114,7 +115,107 @@ final class ProfileBackend {
             }
         }).isEmpty())throw new IllegalStateException("XSpace system endpoint missing");
     }
-    static void execute(String op,String pkg,int id,Properties p,Bundle out)throws Exception{
+
+    // Recents fix: dumpsys showed the 998 task present in the system list
+    // (inRecents=true) but mUserSetupComplete=false, unlike 999; MiuiHome's
+    // UserSetupCompleteHelper then hides it. Mark module spaces setup-complete
+    // like the stock clone. Fail-safe: never break clone operations.
+    static void markSetupComplete(int id){
+        if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)return;
+        try{
+            Object thread=Class.forName("android.app.ActivityThread").getMethod("currentActivityThread").invoke(null);
+            Object context=Reflect.call(thread,"getSystemContext");
+            Object resolver=Reflect.call(context,"getContentResolver");
+            Class<?> secure=Class.forName("android.provider.Settings$Secure");
+            secure.getMethod("putIntForUser",android.content.ContentResolver.class,String.class,int.class,int.class)
+                    .invoke(null,resolver,"user_setup_complete",1,id);
+        }catch(Throwable e){android.util.Log.e(ProfileHook.TAG,"markSetupComplete "+id+" failed",e);}
+    }
+    static boolean removing(int id){
+        try{
+            android.util.SparseBooleanArray r=(android.util.SparseBooleanArray)HookReflect.getObjectField(ums,"mRemovingUserIds");
+            return r!=null&&r.get(id);
+        }catch(Throwable e){return false;}
+    }
+    // Next usable slot at or below the requested one, wrapping to 998.
+    // Skips slots still being removed (no reboot needed) and, for add,
+    // slots where this app already has a clone.
+    static int pickSlot(String pkg,int requested,Properties p)throws Exception{
+        for(int pass=0;pass<2;pass++){
+            int from=pass==0?requested:CloneRegistry.MAX;
+            int to=pass==0?CloneRegistry.MIN:requested+1;
+            for(int id=from;id>=to;id--){
+                if(removing(id))continue;
+                if(user(id)!=null){
+                    try{verify(id,p);}catch(Exception e){continue;}
+                    if(pkg!=null&&installed(pkg,id))continue;
+                }
+                return id;
+            }
+        }
+        throw new IllegalStateException("没有可用分身槽位（刚删除的空间清理中或槽位已满）");
+    }
+    // ---- Manager-distributed permissions (module spaces only) ----
+    static final String[][] PERMS={
+        {"notify","通知","android.permission.POST_NOTIFICATIONS"},
+        {"installed","获取已安装应用","com.android.permission.GET_INSTALLED_APPS"},
+        {"storage","读取存储","android.permission.READ_EXTERNAL_STORAGE"},
+        {"media","读取照片/视频","android.permission.READ_MEDIA_IMAGES"},
+        {"camera","相机","android.permission.CAMERA"},
+        {"mic","麦克风","android.permission.RECORD_AUDIO"},
+        {"location","定位","android.permission.ACCESS_FINE_LOCATION"},
+        {"contacts","通讯录","android.permission.READ_CONTACTS"},
+    };
+    static int appUid(String pkg,int id)throws Exception{
+        ApplicationInfo app=(ApplicationInfo)Reflect.call(pm,"getApplicationInfo",pkg,0L,0);
+        if(app==null)throw new IllegalStateException("Original application missing");
+        return id*100000+(app.uid%100000);
+    }
+    static boolean permGranted(String pkg,String perm,int id){
+        try{return Integer.valueOf(0).equals(Reflect.call(pm,"checkPermission",perm,pkg,id));}
+        catch(Throwable e){return false;}
+    }
+    static void setPerm(String pkg,int id,String key,boolean on)throws Exception{
+        String[] def=null;for(String[] d:PERMS)if(d[0].equals(key))def=d;
+        if(def==null)throw new IllegalArgumentException("Unknown permission "+key);
+        String perm=def[2];
+        try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,perm,id);}
+        catch(Throwable e){if(on)throw new IllegalStateException("授权失败 "+perm+": "+e);}
+        if("storage".equals(key)||"media".equals(key)){
+            for(String extraPerm:new String[]{"android.permission.READ_MEDIA_VIDEO","android.permission.READ_MEDIA_AUDIO"})
+                try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,extraPerm,id);}catch(Throwable ignored){}
+        }
+        if("location".equals(key))
+            try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,"android.permission.ACCESS_COARSE_LOCATION",id);}catch(Throwable ignored){}
+        if("installed".equals(key)){
+            // MIUI AppOp layer on top of the runtime permission; resolve the
+            // constant at runtime, fail-safe if absent on this ROM.
+            try{
+                int code=Class.forName("android.app.AppOpsManager").getField("OP_GET_INSTALLED_APPS").getInt(null);
+                Object appops=service("appops","com.android.internal.app.IAppOpsService");
+                Reflect.call(appops,"setMode",code,appUid(pkg,id),pkg,on?0:1);
+            }catch(Throwable e){android.util.Log.e(ProfileHook.TAG,"OP_GET_INSTALLED_APPS setMode failed",e);}
+        }
+        if("notify".equals(key)){
+            Object notif=service("notification","android.app.INotificationManager");
+            Reflect.call(notif,"setNotificationsEnabledForPackage",pkg,appUid(pkg,id),on);
+        }
+    }
+    static String permState(String pkg,int id)throws Exception{
+        StringBuilder sb=new StringBuilder();
+        for(String[] def:PERMS){
+            boolean on=permGranted(pkg,def[2],id);
+            if("notify".equals(def[0])){
+                try{
+                    Object notif=service("notification","android.app.INotificationManager");
+                    on=on&&Boolean.TRUE.equals(Reflect.call(notif,"areNotificationsEnabledForPackage",pkg,appUid(pkg,id)));
+                }catch(Throwable ignored){}
+            }
+            sb.append(def[0]).append('=').append(on?1:0).append('\n');
+        }
+        return sb.toString();
+    }
+    static void execute(String op,String pkg,int id,String extra,Properties p,Bundle out)throws Exception{
         // OS1 additions: space-level operations and a full instance listing
         // for the manager app. All run with system identity via direct
         // binder APIs; no pm/cmd shell commands are involved.
@@ -136,11 +237,13 @@ final class ProfileBackend {
         }
         if("boot".equals(op)){
             if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");
-            verify(id,p);boot(id);out.putInt("user",id);return;
+            verify(id,p);boot(id);markSetupComplete(id);out.putInt("user",id);return;
         }
         if("create-space".equals(op)){
             if(id==CloneSlots.STOCK||!CloneSlots.allowed(id))throw new IllegalArgumentException("新增空间只允许 998.."+CloneSlots.MIN_ACTIVE+"；999 由系统双开服务创建。");
-            if(user(id)!=null){verify(id,p);out.putInt("user",id);return;}
+            if(user(id)!=null&&!removing(id)){verify(id,p);markSetupComplete(id);out.putInt("user",id);return;}
+            id=pickSlot(null,id,p);
+            if(user(id)!=null){verify(id,p);markSetupComplete(id);out.putInt("user",id);return;}
             String token=java.util.UUID.randomUUID().toString();
             p.setProperty("space."+id,"pending:"+token);p.setProperty("pending."+id,token);CloneRegistry.write(p);
             try{
@@ -148,12 +251,17 @@ final class ProfileBackend {
                 if(!Integer.valueOf(id).equals(field(u,"id")))throw new IllegalStateException("Unexpected created profile ID");
                 p.setProperty("space."+id,field(u,"serialNumber").toString());p.remove("pending."+id);CloneRegistry.write(p);
             }catch(Exception e){if(user(id)==null){p.remove("space."+id);p.remove("pending."+id);CloneRegistry.write(p);}throw e;}
-            verify(id,p);boot(id);out.putInt("user",id);return;
+            verify(id,p);boot(id);markSetupComplete(id);out.putInt("user",id);return;
         }
         if("remove-space".equals(op)){
             if(id==CloneSlots.STOCK)throw new IllegalArgumentException("Never removes the stock profile 999");
             if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");
             if(!p.getProperty("space."+id,"").matches("[0-9]+"))throw new IllegalStateException("No completed module-owned profile record");
+            java.util.List<String> spacePkgs=new ArrayList<>(),stockBefore=new ArrayList<>();
+            for(String k:p.stringPropertyNames())if(k.startsWith("app."+id+".")){
+                String sp=k.substring(("app."+id+".").length());spacePkgs.add(sp);
+                try{if(stockInstalled(sp))stockBefore.add(sp);}catch(Exception ignored){}
+            }
             if(user(id)!=null){
                 verify(id,p);
                 Object removed=Reflect.call(ums,"removeUser",id);
@@ -162,7 +270,14 @@ final class ProfileBackend {
             }
             p.remove("space."+id);p.remove("pending."+id);
             for(String k:new HashSet<>(p.stringPropertyNames()))if(k.startsWith("app."+id+"."))p.remove(k);
-            CloneRegistry.write(p);out.putInt("user",id);return;
+            CloneRegistry.write(p);out.putInt("user",id);
+            StringBuilder check=new StringBuilder();
+            for(String sp:stockBefore){
+                boolean intact=false;try{intact=stockInstalled(sp);}catch(Exception ignored){}
+                check.append(sp).append(intact?" 999完好":" ⚠999分身已消失，请检查系统双开").append('\n');
+            }
+            out.putString("stockCheck",check.toString());
+            return;
         }
         if(pkg==null||!Registry.PACKAGE.matcher(pkg).matches())throw new IllegalArgumentException("Invalid package");
         if("instances".equals(op)){out.putIntArray("ids",instances(pkg,p));return;}
@@ -173,13 +288,7 @@ final class ProfileBackend {
             ApplicationInfo original=(ApplicationInfo)Reflect.call(pm,"getApplicationInfo",pkg,0L,0);
             if((original.flags&ApplicationInfo.FLAG_SYSTEM)!=0)throw new SecurityException("System applications cannot be cloned here");
             if(id==CloneSlots.STOCK||!CloneSlots.allowed(id))throw new IllegalArgumentException("应用分身只能创建模块槽位 998.."+CloneSlots.MIN_ACTIVE+"（系统分身 999 请使用顶部开关）。");
-            CloneSlots.requireCreate(moduleInstances(pkg,p),id);
-            android.util.SparseBooleanArray removing=(android.util.SparseBooleanArray)HookReflect.getObjectField(ums,"mRemovingUserIds");
-            if(removing.get(id))throw new IllegalStateException("这个分身空间刚被删除，需要重启后才能重新创建。");
-            if(user(id)!=null){
-                verify(id,p);
-                if(installed(pkg,id))throw new IllegalStateException("应用"+(1001-id)+"（空间 "+id+"）已存在，未自动顺延。");
-            }
+            id=pickSlot(pkg,id,p);
             if(user(id)==null){
                 String token=UUID.randomUUID().toString();p.setProperty("space."+id,"pending:"+token);p.setProperty("pending."+id,token);CloneRegistry.write(p);
                 try{
@@ -188,10 +297,23 @@ final class ProfileBackend {
                     p.setProperty("space."+id,field(u,"serialNumber").toString());p.remove("pending."+id);CloneRegistry.write(p);
                 }catch(Exception e){if(user(id)==null){p.remove("space."+id);p.remove("pending."+id);CloneRegistry.write(p);}throw e;}
             }
-            verify(id,p);boot(id);
+            verify(id,p);boot(id);markSetupComplete(id);
             if(!Integer.valueOf(1).equals(Reflect.call(pm,"installExistingPackageAsUser",pkg,id,4210688,4,null))||!installed(pkg,id))throw new IllegalStateException("Native package install failed");
             p.setProperty("app."+id+"."+pkg,field(user(id),"serialNumber").toString());CloneRegistry.write(p);
+            try{setPerm(pkg,id,"notify",true);}catch(Throwable e){android.util.Log.e(ProfileHook.TAG,"default notify grant failed",e);}
             out.putInt("user",id);out.putIntArray("ids",moduleInstances(pkg,p));return;
+        }
+        if("perm-state".equals(op)||"perm-set".equals(op)){
+            if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("权限只管理模块空间 998..900");
+            verify(id,p);
+            if(!field(user(id),"serialNumber").toString().equals(p.getProperty("app."+id+"."+pkg)))
+                throw new SecurityException("该应用在空间 "+id+" 没有模块分身");
+            if("perm-set".equals(op)){
+                String[] parts=extra==null?new String[0]:extra.split(":");
+                if(parts.length!=2)throw new IllegalArgumentException("perm-set needs key:0|1");
+                setPerm(pkg,id,parts[0],"1".equals(parts[1]));
+            }
+            out.putString("permState",permState(pkg,id));out.putInt("user",id);return;
         }
         if(id==999){
             verify(id,p);
@@ -202,8 +324,9 @@ final class ProfileBackend {
         }
         if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");
         verify(id,p);
-        if("start".equals(op)){if(!installed(pkg,id))throw new IllegalStateException("Instance missing");boot(id);out.putInt("user",id);return;}
+        if("start".equals(op)){if(!installed(pkg,id))throw new IllegalStateException("Instance missing");boot(id);markSetupComplete(id);out.putInt("user",id);return;}
         if("remove".equals(op)){
+            boolean stockBefore=false;try{stockBefore=stockInstalled(pkg);}catch(Exception ignored){}
             String key="app."+id+"."+pkg;
             if(!field(user(id),"serialNumber").toString().equals(p.getProperty(key)))throw new SecurityException("Instance installation not owned");
             if(installed(pkg,id)){
@@ -217,7 +340,13 @@ final class ProfileBackend {
                 Reflect.call(pm,"deletePackageAsUser",pkg,-1,observer,id,0);
                 if(!done.await(25,TimeUnit.SECONDS)||status[0]!=1||installed(pkg,id))throw new IllegalStateException("Instance removal failed "+status[0]);
             }
-            p.remove(key);CloneRegistry.write(p);out.putIntArray("ids",instances(pkg,p));return;
+            p.remove(key);CloneRegistry.write(p);out.putIntArray("ids",instances(pkg,p));
+            if(stockBefore){
+                boolean intact=false;try{intact=stockInstalled(pkg);}catch(Exception ignored){}
+                out.putString("stockCheck",pkg+(intact?" 999完好":" ⚠999分身已消失，请检查系统双开"));
+                if(!intact)throw new IllegalStateException("⚠ 删除后复查：系统分身 999 的 "+pkg+" 已消失，请立即检查系统双开页面");
+            }
+            return;
         }
         throw new IllegalArgumentException("Unknown operation "+op);
     }
