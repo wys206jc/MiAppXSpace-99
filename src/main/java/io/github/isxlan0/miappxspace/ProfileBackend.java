@@ -180,16 +180,26 @@ final class ProfileBackend {
         if(def==null)throw new IllegalArgumentException("Unknown permission "+key);
         String perm=def[2];
         StringBuilder errors=new StringBuilder();
-        try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,perm,id);}
-        catch(Throwable e){errors.append(perm).append(": ").append(e).append("; ");}
-        if("storage".equals(key)){
+        // Split permissions (device-verified 1.1.9): READ_EXTERNAL_STORAGE
+        // is the parent of READ_MEDIA_*; revoking either side while the
+        // other is granted throws IllegalStateException, so storage/media
+        // could never be closed. For these two switches never revoke the
+        // runtime permission: closing only forces the AppOps below to
+        // MODE_IGNORED (the effective gate, verified 1.1.6), opening
+        // grants runtime + AppOp ALLOWED. State reads combine AppOp.
+        boolean split="storage".equals(key)||"media".equals(key);
+        if(on||!split){
+            try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,perm,id);}
+            catch(Throwable e){errors.append(perm).append(": ").append(e).append("; ");}
+        }
+        if("storage".equals(key)&&on){
             // Clone search history not saved (device-verified): WRITE was
             // never granted and WRITE_EXTERNAL_STORAGE AppOp stayed ignore.
-            try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,"android.permission.WRITE_EXTERNAL_STORAGE",id);}catch(Throwable e){errors.append("WRITE_EXTERNAL_STORAGE: ").append(e).append("; ");}
+            try{Reflect.call(pm,"grantRuntimePermission",pkg,"android.permission.WRITE_EXTERNAL_STORAGE",id);}catch(Throwable e){errors.append("WRITE_EXTERNAL_STORAGE: ").append(e).append("; ");}
         }
-        if("storage".equals(key)||"media".equals(key)){
+        if(split&&on){
             for(String extraPerm:new String[]{"android.permission.READ_MEDIA_VIDEO","android.permission.READ_MEDIA_AUDIO"})
-                try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,extraPerm,id);}catch(Throwable e){errors.append(extraPerm).append(": ").append(e).append("; ");}
+                try{Reflect.call(pm,"grantRuntimePermission",pkg,extraPerm,id);}catch(Throwable e){errors.append(extraPerm).append(": ").append(e).append("; ");}
         }
         if("location".equals(key))
             try{Reflect.call(pm,on?"grantRuntimePermission":"revokeRuntimePermission",pkg,"android.permission.ACCESS_COARSE_LOCATION",id);}catch(Throwable e){errors.append("ACCESS_COARSE_LOCATION: ").append(e).append("; ");}
@@ -281,8 +291,27 @@ final class ProfileBackend {
     // Ask MediaProvider itself, as the target user, to scan the whole
     // external volume (covers previously synced files too), via the
     // system context. pm/cmd shell is broken in app context on device.
+    // MediaProvider was never installed into module spaces (device
+    // evidence: User 998 installed=false, no databases dir), so the
+    // clone gallery/MediaStore was empty no matter how often we scanned.
+    // Install the existing system package into the module space only;
+    // this is the single system-app exception, never 999/owner.
+    static String ensureMediaProvider(int id){
+        if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)return "";
+        String pkg="com.android.providers.media.module";
+        try{
+            if(installed(pkg,id))return "MediaProvider已在空间"+id+"; ";
+            Object r=Reflect.call(pm,"installExistingPackageAsUser",pkg,id,4210688,4,null);
+            boolean ok=Integer.valueOf(1).equals(r)&&installed(pkg,id);
+            return ok?"MediaProvider已补装到空间"+id+"; ":"MediaProvider补装失败(result="+r+"); ";
+        }catch(Throwable e){
+            android.util.Log.e(ProfileHook.TAG,"ensureMediaProvider "+id+" failed",e);
+            return "MediaProvider补装失败:"+e+"; ";
+        }
+    }
     static String scanMedia(int id){
         StringBuilder log=new StringBuilder();
+        log.append(ensureMediaProvider(id));
         try{
             Object thread=Class.forName("android.app.ActivityThread").getMethod("currentActivityThread").invoke(null);
             Object context=Reflect.call(thread,"getSystemContext");
@@ -338,7 +367,7 @@ final class ProfileBackend {
         }
         if("boot".equals(op)){
             if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");
-            verify(id,p);boot(id);markSetupComplete(id);out.putInt("user",id);return;
+            verify(id,p);boot(id);markSetupComplete(id);ensureMediaProvider(id);out.putInt("user",id);return;
         }
         if("create-space".equals(op)){
             if(id==CloneSlots.STOCK||!CloneSlots.allowed(id))throw new IllegalArgumentException("新增空间只允许 998.."+CloneSlots.MIN_ACTIVE+"；999 由系统双开服务创建。");
@@ -352,7 +381,7 @@ final class ProfileBackend {
                 if(!Integer.valueOf(id).equals(field(u,"id")))throw new IllegalStateException("Unexpected created profile ID");
                 p.setProperty("space."+id,field(u,"serialNumber").toString());p.remove("pending."+id);CloneRegistry.write(p);
             }catch(Exception e){if(user(id)==null){p.remove("space."+id);p.remove("pending."+id);CloneRegistry.write(p);}throw e;}
-            verify(id,p);boot(id);markSetupComplete(id);out.putInt("user",id);return;
+            verify(id,p);boot(id);markSetupComplete(id);ensureMediaProvider(id);out.putInt("user",id);return;
         }
         if("remove-space".equals(op)){
             if(id==CloneSlots.STOCK)throw new IllegalArgumentException("Never removes the stock profile 999");
@@ -401,6 +430,7 @@ final class ProfileBackend {
             verify(id,p);boot(id);markSetupComplete(id);
             if(!Integer.valueOf(1).equals(Reflect.call(pm,"installExistingPackageAsUser",pkg,id,4210688,4,null))||!installed(pkg,id))throw new IllegalStateException("Native package install failed");
             p.setProperty("app."+id+"."+pkg,field(user(id),"serialNumber").toString());CloneRegistry.write(p);
+            ensureMediaProvider(id);
             try{setPerm(pkg,id,"notify",true);}catch(Throwable e){android.util.Log.e(ProfileHook.TAG,"default notify grant failed",e);}
             out.putInt("user",id);out.putIntArray("ids",moduleInstances(pkg,p));return;
         }

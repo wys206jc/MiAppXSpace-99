@@ -86,12 +86,21 @@ final class ClientHook {
         catch(Throwable ignored){ return ""; }
     }
 
+    private static String stripSuffix(String name,int user){
+        String out=name;
+        while(out.endsWith("\u00b7"+user)||out.endsWith("."+user))
+            out=out.substring(0,out.length()-String.valueOf(user).length()-1);
+        return out;
+    }
     private static String decorate(String base,String pkg,int user){
         if(base==null||!CloneSlots.allowed(user))return base;
+        // Remark shows as-is, never with a space suffix. The DB title may
+        // already hold the remark (write-back guard) or a suffixed name;
+        // strip suffixes first so "remark.998" cannot appear when the
+        // note lookup races the launcher rebind (device-verified).
         String note=CloneNotes.get(pkg,user);
-        if(!note.isEmpty())return note;
-        if(base.endsWith("\u00b7"+user))return base;
-        return base+"\u00b7"+user;
+        if(!note.isEmpty())return stripSuffix(note,user);
+        return stripSuffix(base,user)+"\u00b7"+user;
     }
     private static int itemUserId(Object item){
         try{ Object v=HookReflect.callMethod(item,"getUserId"); if(v instanceof Integer)return (Integer)v; }catch(Throwable ignored){}

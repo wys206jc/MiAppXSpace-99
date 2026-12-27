@@ -2,6 +2,13 @@
 
 最新版本放在最前面。发布新版本时，在顶部增加版本段落，同时提高版本号和 versionCode；更新内容使用 Markdown 编写，小节标题使用三级标题。
 
+## 1.1.10
+versionCode: 10110
+
+- 媒体索引修复：真机证据确认 com.android.providers.media.module 未装进模块空间（User 998 installed=false、无媒体库目录），同步文件拷过去相册仍空。创建分身/创建空间/开机启动/同步媒体时把该系统包补装到登记模块空间（唯一系统应用例外，只允许此包名，不碰 999/主空间），装好后以目标空间身份全卷+DCIM/Pictures 重扫。
+- 存储/照片开关关不掉修复：READ_EXTERNAL_STORAGE 与 READ_MEDIA_* 是父子拆分权限，单独撤销任一抛 IllegalStateException（真机已复现）。这两开关关闭时只关 AppOp MODE_IGNORED、不撤销运行时权限，打开时运行时+AppOp 成对开；状态判断结合 AppOp，存储/照片重叠状态如实联动显示。
+- 备注同步修复：改备注桌面不闪（killProcess 静默失败）、显示「备注名.998」重复后缀。保存备注后改为 Binder 强停桌面+杀进程并验证 pid 变化、失败重试并明确提示；备注名不加空间后缀、无备注才加后缀且先剥已有后缀防重复；备注缓存戳含文件长度防同秒编辑读旧值。
+
 ## 1.1.9
 versionCode: 10109
 

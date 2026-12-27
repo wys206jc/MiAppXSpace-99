@@ -123,24 +123,42 @@ public final class ProfileControl {
             }catch(Exception e){System.err.println("ensureStorageDirs "+dir+": "+e);}
         }
     }
-    static void restartLauncher(){
-        // Remark realtime: launcher binds icon titles once; killing
-        // com.miui.home makes it rebind with the new remark. Fail-safe.
+    static int launcherPid(){
         File[] procs=new File("/proc").listFiles();
-        if(procs==null)return;
+        if(procs==null)return -1;
         for(File proc:procs){
             try{
                 int pid=Integer.parseInt(proc.getName());
                 byte[] raw=java.nio.file.Files.readAllBytes(new File(proc,"cmdline").toPath());
                 String cmd=new String(raw,java.nio.charset.StandardCharsets.UTF_8).split("\0")[0];
-                if("com.miui.home".equals(cmd)){
-                    android.os.Process.killProcess(pid);
-                    System.out.println("桌面已刷新（重启 com.miui.home pid="+pid+"），备注名立即生效。");
-                    return;
-                }
+                if("com.miui.home".equals(cmd))return pid;
             }catch(Exception ignored){}
         }
-        System.out.println("未找到桌面进程，备注将在桌面下次重启后生效。");
+        return -1;
+    }
+    static boolean restartLauncher(){
+        // Remark realtime: launcher binds icon titles once; restarting
+        // com.miui.home makes it rebind with the new remark. killProcess
+        // alone silently failed on device (no flash, remark not synced),
+        // so force-stop via binder, fall back to kill, verify the pid
+        // actually changed/gone, retry once, and report honestly.
+        for(int attempt=0;attempt<2;attempt++){
+            int pid=launcherPid();
+            if(pid<0){System.out.println("未找到桌面进程，备注将在桌面下次启动后生效。");return false;}
+            try{forceStop("com.miui.home",0);}catch(Exception e){System.err.println("forceStop home: "+e);}
+            try{android.os.Process.killProcess(pid);}catch(Exception ignored){}
+            for(int i=0;i<30;i++){
+                int now=launcherPid();
+                if(now!=pid){
+                    System.out.println("桌面已刷新（重启 com.miui.home pid="+pid+"->"+now+"），备注名立即生效。");
+                    return true;
+                }
+                try{Thread.sleep(100);}catch(Exception ignored){}
+            }
+            System.err.println("桌面进程未重启（pid="+pid+" 仍在），重试…");
+        }
+        System.out.println("⚠ 桌面刷新失败：备注已保存，但桌面未重启，名称将在桌面下次重启/重建分身后生效。");
+        return false;
     }
     static long[] syncTree(File src,File dst,int owner){
         long[] stats=new long[3]; // files, bytes, failures

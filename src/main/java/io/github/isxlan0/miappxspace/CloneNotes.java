@@ -9,12 +9,14 @@ import java.util.Properties;
 final class CloneNotes {
     static final File FILE = new File(Registry.DIR, "notes.properties");
     private static Properties cache;
-    private static long cacheStamp = -1;
+    private static String cacheStamp = "";
 
     static synchronized String get(String pkg, int user) {
         try {
-            long stamp = FILE.lastModified();
-            if (cache == null || stamp != cacheStamp) {
+            // Stamp includes length: mtime alone has coarse granularity
+            // and a same-second remark edit was served stale from cache.
+            String stamp = FILE.lastModified() + ":" + FILE.length();
+            if (cache == null || !stamp.equals(cacheStamp)) {
                 Properties p = new Properties();
                 if (FILE.isFile()) try (InputStream in = new FileInputStream(FILE)) { p.load(in); }
                 cache = p; cacheStamp = stamp;
@@ -36,6 +38,7 @@ final class CloneNotes {
         // Launcher (system app) must be able to read it; contents are only
         // user-chosen remark names, no sensitive data.
         FILE.setReadable(true, false);
+        FILE.setLastModified(System.currentTimeMillis());
         Registry.DIR.setExecutable(true, false);
     }
 }

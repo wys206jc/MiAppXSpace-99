@@ -440,9 +440,11 @@ public final class MainActivity extends Activity {
                 String[] kv = line.trim().split("=");
                 if (kv.length == 2) current.put(kv[0], "1".equals(kv[1]));
             }
+            java.util.Map<String, android.widget.Switch> toggles = new java.util.HashMap<>();
             LinearLayout box = new LinearLayout(this);
             box.setOrientation(LinearLayout.VERTICAL);
             box.setPadding(dp(20), dp(8), dp(20), dp(8));
+            final boolean[] applying = {false};
             for (String[] def : PERM_DEFS) {
                 android.widget.Switch toggle = new android.widget.Switch(this);
                 toggle.setText(def[1]);
@@ -451,7 +453,6 @@ public final class MainActivity extends Activity {
                 // Anti-reentry: programmatic setChecked during read-back
                 // must not fire another perm-set (that loop re-opened
                 // switches the user had just closed, device-verified).
-                final boolean[] applying = {false};
                 toggle.setOnCheckedChangeListener((v, on) -> {
                     if (applying[0]) return;
                     toggle.setEnabled(false);
@@ -465,14 +466,15 @@ public final class MainActivity extends Activity {
                             // Read back actual state from the system.
                             for (String line : result.split("\n")) {
                                 String[] kv = line.trim().split("=");
-                                if (kv.length == 2 && kv[0].equals(def[0]))
-                                    toggle.setChecked("1".equals(kv[1]));
+                                android.widget.Switch t = kv.length == 2 ? toggles.get(kv[0]) : null;
+                                if (t != null) t.setChecked("1".equals(kv[1]));
                             }
                             toast(def[1] + (on ? "已开启" : "已关闭") + "（空间 " + id + "）");
                         }
                         applying[0] = false;
                     });
                 });
+                toggles.put(def[0], toggle);
                 box.addView(toggle);
             }
             new AlertDialog.Builder(this).setTitle("权限「" + label + "」空间 " + id)
