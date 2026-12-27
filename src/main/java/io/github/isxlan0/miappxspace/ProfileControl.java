@@ -95,6 +95,8 @@ public final class ProfileControl {
                 Bundle result=ProfileRpc.call("all-instances",null,-1);
                 String[] entries=result.getStringArray("entries");
                 if(entries!=null)for(String entry:entries)System.out.println(entry);
+                int[] spaces=result.getIntArray("ids");
+                if(spaces!=null)for(int space:spaces)System.out.println("space@"+space);
             }else if(cmd.equals("create-space")){
                 ready();int id=id(a[1]);
                 Bundle result=ProfileRpc.call("create-space",null,id);

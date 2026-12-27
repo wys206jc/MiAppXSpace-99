@@ -29,6 +29,14 @@ public final class MainActivity extends Activity {
     private TextView managerStatus;
     private EditText managerFilter;
     private final java.util.Map<String,java.util.List<Integer>> cloneMap=new java.util.HashMap<>();
+    private final java.util.List<Integer> spaceList=new java.util.ArrayList<>();
+    private java.util.List<ApplicationInfo> appCache;
+    private final java.util.Map<String,String> labelCache=new java.util.HashMap<>();
+    private int managerTab; // 0=分身应用 1=全部应用 2=空间管理
+    private int spaceFilter=-1; // -1=全部空间
+    private int appPageLimit=60;
+    private LinearLayout tabRow;
+    private Runnable pendingCleanup;
     private boolean managerBusy;
     private int background, surface, ink, muted, accent, border;
     private TextView activation,frameworkInfo,healthDetail;
@@ -135,12 +143,14 @@ public final class MainActivity extends Activity {
         refresh.setMinHeight(dp(48));
         refresh.setOnClickListener(v -> refreshClones());
         card.addView(refresh, new LinearLayout.LayoutParams(-1, -2));
+        tabRow = new LinearLayout(this); tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        card.addView(tabRow, new LinearLayout.LayoutParams(-1, -2));
         managerFilter = new EditText(this);
-        managerFilter.setHint("搜索应用名或包名");
+        managerFilter.setHint("搜索应用名、备注或包名");
         managerFilter.setTextColor(ink); managerFilter.setHintTextColor(muted);
         managerFilter.addTextChangedListener(new android.text.TextWatcher(){
             public void beforeTextChanged(CharSequence s,int a,int b,int c){}
-            public void onTextChanged(CharSequence s,int a,int b,int c){renderAppRows();}
+            public void onTextChanged(CharSequence s,int a,int b,int c){appPageLimit=60;renderAppRows();}
             public void afterTextChanged(android.text.Editable s){}
         });
         card.addView(managerFilter, new LinearLayout.LayoutParams(-1, -2));
@@ -149,29 +159,197 @@ public final class MainActivity extends Activity {
         renderAppRows();
     }
     private java.util.List<ApplicationInfo> thirdPartyApps() {
+        if (appCache != null) return appCache;
         PackageManager pm = getPackageManager();
         java.util.List<ApplicationInfo> apps = new java.util.ArrayList<>();
         for (ApplicationInfo app : pm.getInstalledApplications(0)) {
             if ((app.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
             if (!app.enabled) continue;
             if (getPackageName().equals(app.packageName)) continue;
+            labelCache.put(app.packageName, String.valueOf(app.loadLabel(pm)));
             apps.add(app);
         }
-        apps.sort((a, b) -> String.valueOf(a.loadLabel(pm)).compareToIgnoreCase(String.valueOf(b.loadLabel(pm))));
+        appCache = apps;
         return apps;
+    }
+    private String labelOf(ApplicationInfo app) {
+        String label = labelCache.get(app.packageName);
+        if (label == null) {
+            label = String.valueOf(app.loadLabel(getPackageManager()));
+            labelCache.put(app.packageName, label);
+        }
+        return label;
+    }
+    private ApplicationInfo appByPackage(String pkg) {
+        for (ApplicationInfo app : thirdPartyApps()) if (app.packageName.equals(pkg)) return app;
+        return null;
+    }
+    private boolean matchesFilter(String filter, String label, String pkg) {
+        if (filter.isEmpty()) return true;
+        return label.toLowerCase(java.util.Locale.ROOT).contains(filter)
+                || pkg.toLowerCase(java.util.Locale.ROOT).contains(filter)
+                || notesText(pkg).contains(filter);
+    }
+    private void renderTabs() {
+        if (tabRow == null) return;
+        tabRow.removeAllViews();
+        String[] tabs = {"分身应用", "全部应用", "空间管理"};
+        for (int i = 0; i < tabs.length; i++) {
+            final int tab = i;
+            Button button = smallButton(tabs[i]);
+            if (managerTab == i) {
+                button.setTextColor(Color.WHITE);
+                button.setBackgroundTintList(ColorStateList.valueOf(accent));
+            }
+            button.setOnClickListener(v -> { managerTab = tab; appPageLimit = 60; renderAppRows(); });
+            tabRow.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
     }
     private void renderAppRows() {
         if (managerList == null) return;
+        renderTabs();
         managerList.removeAllViews();
         String filter = managerFilter == null ? "" : managerFilter.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
-        PackageManager pm = getPackageManager();
+        if (managerTab == 0) renderCloneRows(filter);
+        else if (managerTab == 2) renderSpaceRows();
+        else renderAllRows(filter);
+    }
+    private void cloneButtons(LinearLayout row, ApplicationInfo app, String label, int id) {
+        String shownName = displayName(app.packageName, label, id);
+        Button start = smallButton("启动 " + id);
+        start.setOnClickListener(v -> runMiapp("start " + app.packageName + " " + id, "启动 " + shownName + " 分身 " + id));
+        row.addView(start, new LinearLayout.LayoutParams(0, -2, 1));
+        Button note = smallButton("备注 " + id);
+        note.setOnClickListener(v -> editNote(app, label, id));
+        row.addView(note, new LinearLayout.LayoutParams(0, -2, 1));
+        Button remove = smallButton("删除 " + id);
+        remove.setOnClickListener(v -> confirmRemove(app, shownName, id));
+        row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+    private LinearLayout buttonRow() {
+        LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(12);
+        managerList.addView(row, params);
+        return row;
+    }
+    private void renderCloneRows(String filter) {
+        // Space filter chips: only spaces that actually hold clones.
+        java.util.TreeSet<Integer> spacesWithClones = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
+        for (java.util.List<Integer> ids : cloneMap.values()) spacesWithClones.addAll(ids);
+        if (spaceFilter != -1 && !spacesWithClones.contains(spaceFilter)) spaceFilter = -1;
+        LinearLayout chips = new LinearLayout(this); chips.setOrientation(LinearLayout.HORIZONTAL);
+        Button all = smallButton("全部空间");
+        if (spaceFilter == -1) { all.setTextColor(Color.WHITE); all.setBackgroundTintList(ColorStateList.valueOf(accent)); }
+        all.setOnClickListener(v -> { spaceFilter = -1; renderAppRows(); });
+        chips.addView(all, new LinearLayout.LayoutParams(0, -2, 1));
+        for (int space : spacesWithClones) {
+            Button chip = smallButton("空间 " + space);
+            if (spaceFilter == space) { chip.setTextColor(Color.WHITE); chip.setBackgroundTintList(ColorStateList.valueOf(accent)); }
+            chip.setOnClickListener(v -> { spaceFilter = space; renderAppRows(); });
+            chips.addView(chip, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(-1, -2);
+        chipParams.bottomMargin = dp(12);
+        managerList.addView(chips, chipParams);
+        // One row per clone, newest space first, then app name.
+        java.util.List<String[]> clones = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<String, java.util.List<Integer>> entry : cloneMap.entrySet())
+            for (int id : entry.getValue()) clones.add(new String[]{entry.getKey(), String.valueOf(id)});
+        clones.sort((a, b) -> {
+            int bySpace = Integer.compare(Integer.parseInt(b[1]), Integer.parseInt(a[1]));
+            if (bySpace != 0) return bySpace;
+            ApplicationInfo aa = appByPackage(a[0]), bb = appByPackage(b[0]);
+            String la = aa == null ? a[0] : labelOf(aa), lb = bb == null ? b[0] : labelOf(bb);
+            return la.compareToIgnoreCase(lb);
+        });
         int shown = 0;
-        for (ApplicationInfo app : thirdPartyApps()) {
-            String label = String.valueOf(app.loadLabel(pm));
-            if (!filter.isEmpty() && !label.toLowerCase(java.util.Locale.ROOT).contains(filter)
-                    && !app.packageName.toLowerCase(java.util.Locale.ROOT).contains(filter)
-                    && !notesText(app.packageName).contains(filter)) continue;
-            if (++shown > 100) { text(managerList, "只显示前 100 个，请用搜索缩小范围。", 13, muted, false); break; }
+        for (String[] clone : clones) {
+            String pkg = clone[0]; int id = Integer.parseInt(clone[1]);
+            if (spaceFilter != -1 && id != spaceFilter) continue;
+            ApplicationInfo app = appByPackage(pkg);
+            String label = app == null ? pkg : labelOf(app);
+            if (!matchesFilter(filter, label, pkg)) continue;
+            shown++;
+            String note = cloneNote(pkg, id);
+            String head = (note.isEmpty() ? label : note + "（" + label + "）")
+                    + "\n空间 " + id + " · " + pkg;
+            text(managerList, head, 15, ink, false);
+            LinearLayout row = buttonRow();
+            if (app != null) cloneButtons(row, app, label, id);
+            else text(managerList, "主应用已卸载，只能删除该分身。", 13, muted, false);
+        }
+        if (shown == 0) text(managerList, cloneMap.isEmpty()
+                ? "还没有模块分身。点上方「刷新分身列表」读取，或切到「全部应用」新建。"
+                : "没有符合筛选的分身。", 14, muted, false);
+    }
+    private void renderSpaceRows() {
+        if (spaceList.isEmpty()) {
+            text(managerList, "还没有模块空间。点上方「刷新分身列表」读取。", 14, muted, false);
+            return;
+        }
+        text(managerList, "删除空间会清除该空间内全部应用的数据，不能恢复。系统分身 999 不在这里，也不会被动。", 13, muted, false);
+        for (int space : spaceList) {
+            java.util.List<String> names = new java.util.ArrayList<>();
+            for (java.util.Map.Entry<String, java.util.List<Integer>> entry : cloneMap.entrySet()) {
+                if (!entry.getValue().contains(space)) continue;
+                ApplicationInfo app = appByPackage(entry.getKey());
+                String label = app == null ? entry.getKey() : labelOf(app);
+                names.add(displayName(entry.getKey(), label, space));
+            }
+            String head = "空间 " + space + " · " + names.size() + " 个分身应用"
+                    + (names.isEmpty() ? "（空空间）" : "\n" + String.join("、", names));
+            text(managerList, head, 15, ink, false);
+            LinearLayout row = buttonRow();
+            Button remove = smallButton("删除空间 " + space);
+            remove.setOnClickListener(v -> confirmRemoveSpace(space, names));
+            row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+    }
+    private void confirmRemoveSpace(int space, java.util.List<String> names) {
+        if (names.isEmpty()) {
+            new AlertDialog.Builder(this).setTitle("删除空空间 " + space)
+                .setMessage("空间 " + space + " 里没有分身应用。删除这个空空间？以后需要时会自动重新创建。")
+                .setPositiveButton("删除空间", (d, w) -> removeSpace(space))
+                .setNegativeButton("取消", null).show();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("⚠ 删除空间 " + space)
+            .setMessage("空间 " + space + " 里有 " + names.size() + " 个分身应用（" + String.join("、", names)
+                    + "）。删除空间会清除这些分身的全部数据，不能恢复。系统分身 999 不受影响。")
+            .setPositiveButton("继续", (d, w) -> new AlertDialog.Builder(this)
+                .setTitle("再次确认")
+                .setMessage("确定删除空间 " + space + " 和里面全部 " + names.size() + " 个分身的数据吗？")
+                .setPositiveButton("确定删除", (d2, w2) -> removeSpace(space))
+                .setNegativeButton("取消", null).show())
+            .setNegativeButton("取消", null).show();
+    }
+    private void removeSpace(int space) {
+        pendingCleanup = () -> {
+            android.content.SharedPreferences.Editor editor = cloneNotes().edit();
+            for (String key : cloneNotes().getAll().keySet())
+                if (key.endsWith("@" + space)) editor.remove(key);
+            editor.apply();
+        };
+        runMiapp("remove-space " + space, "删除空间 " + space);
+    }
+    private void renderAllRows(String filter) {
+        java.util.List<ApplicationInfo> apps = new java.util.ArrayList<>(thirdPartyApps());
+        // Apps that already have clones first, then by name. No 100 cap:
+        // render in batches of 60 behind a load-more button so hundreds of
+        // apps cannot freeze the UI.
+        apps.sort((a, b) -> {
+            boolean ca = cloneMap.containsKey(a.packageName), cb = cloneMap.containsKey(b.packageName);
+            if (ca != cb) return ca ? -1 : 1;
+            return labelOf(a).compareToIgnoreCase(labelOf(b));
+        });
+        int shown = 0, total = 0;
+        for (ApplicationInfo app : apps) {
+            String label = labelOf(app);
+            if (!matchesFilter(filter, label, app.packageName)) continue;
+            total++;
+            if (shown >= appPageLimit) continue;
+            shown++;
             java.util.List<Integer> ids = cloneMap.getOrDefault(app.packageName, java.util.Collections.emptyList());
             StringBuilder head = new StringBuilder(label).append("\n").append(app.packageName);
             for (int id : ids) {
@@ -181,27 +359,21 @@ public final class MainActivity extends Activity {
                 else head.append(label);
             }
             text(managerList, head.toString(), 15, ink, false);
-            LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout row = buttonRow();
             Button create = smallButton("新建分身");
             create.setOnClickListener(v -> confirmCreate(app, label));
             row.addView(create, new LinearLayout.LayoutParams(0, -2, 1));
-            for (int id : ids) {
-                String shownName = displayName(app.packageName, label, id);
-                Button start = smallButton("启动 " + id);
-                start.setOnClickListener(v -> runMiapp("start " + app.packageName + " " + id, "启动 " + shownName + " 分身 " + id));
-                row.addView(start, new LinearLayout.LayoutParams(0, -2, 1));
-                Button note = smallButton("备注 " + id);
-                note.setOnClickListener(v -> editNote(app, label, id));
-                row.addView(note, new LinearLayout.LayoutParams(0, -2, 1));
-                Button remove = smallButton("删除 " + id);
-                remove.setOnClickListener(v -> confirmRemove(app, shownName, id));
-                row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));
-            }
-            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
-            rowParams.bottomMargin = dp(12);
-            managerList.addView(row, rowParams);
+            for (int id : ids) cloneButtons(row, app, label, id);
         }
-        if (shown == 0) text(managerList, "没有匹配的第三方应用。", 14, muted, false);
+        if (total == 0) { text(managerList, "没有匹配的第三方应用。", 14, muted, false); return; }
+        text(managerList, "共 " + total + " 个应用，已显示 " + shown + " 个。", 13, muted, false);
+        if (shown < total) {
+            Button more = smallButton("加载更多");
+            more.setOnClickListener(v -> { appPageLimit += 60; renderAppRows(); });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.bottomMargin = dp(12);
+            managerList.addView(more, params);
+        }
     }
     private Button smallButton(String label) {
         Button button = new Button(this); button.setText(label); button.setTextSize(13); button.setAllCaps(false);
@@ -287,7 +459,10 @@ public final class MainActivity extends Activity {
     private void confirmRemove(ApplicationInfo app, String label, int id) {
         new AlertDialog.Builder(this).setTitle("删除分身")
             .setMessage("删除「" + label + "」在空间 " + id + " 的分身？该分身的全部数据会被清除，不能恢复。系统分身 999 不受影响。")
-            .setPositiveButton("删除", (d, w) -> runMiapp("remove " + app.packageName + " " + id, "删除 " + label + " 分身 " + id))
+            .setPositiveButton("删除", (d, w) -> {
+                pendingCleanup = () -> cloneNotes().edit().remove(app.packageName + "@" + id).apply();
+                runMiapp("remove " + app.packageName + " " + id, "删除 " + label + " 分身 " + id);
+            })
             .setNegativeButton("取消", null).show();
     }
     private void refreshClones() {
@@ -310,24 +485,32 @@ public final class MainActivity extends Activity {
                 managerBusy = false;
                 if (success && args.equals("instances-all")) {
                     cloneMap.clear();
+                    spaceList.clear();
                     int count = 0;
                     for (String line : result.split("\n")) {
                         String[] parts = line.trim().split("@");
                         if (parts.length == 2) {
                             try {
-                                cloneMap.computeIfAbsent(parts[0], k -> new java.util.ArrayList<>())
-                                        .add(Integer.parseInt(parts[1]));
-                                count++;
+                                int space = Integer.parseInt(parts[1]);
+                                if (parts[0].equals("space")) {
+                                    if (!spaceList.contains(space)) spaceList.add(space);
+                                } else {
+                                    cloneMap.computeIfAbsent(parts[0], k -> new java.util.ArrayList<>()).add(space);
+                                    count++;
+                                }
                             } catch (NumberFormatException ignored) {}
                         }
                     }
-                    managerStatus.setText("现有模块分身 " + count + " 个。");
+                    spaceList.sort(java.util.Collections.reverseOrder());
+                    managerStatus.setText("现有模块分身 " + count + " 个，模块空间 " + spaceList.size() + " 个。");
                     renderAppRows();
                 } else if (success) {
+                    if (pendingCleanup != null) { pendingCleanup.run(); pendingCleanup = null; }
                     managerStatus.setText(what + "完成。正在刷新列表…");
                     toast(what + "完成");
                     refreshClones();
                 } else {
+                    pendingCleanup = null;
                     managerStatus.setText(what + "失败：\n" + result);
                     toast(what + "失败，看上方说明");
                 }
