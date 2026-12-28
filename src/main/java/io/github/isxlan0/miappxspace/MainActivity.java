@@ -105,7 +105,7 @@ public final class MainActivity extends Activity {
         catch (ActivityNotFoundException missing) { Toast.makeText(this, "未找到可打开链接的浏览器", Toast.LENGTH_LONG).show(); }
     }
     private void render() {
-        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        boolean dark = true; // 1.2.0 parity UI: dark card theme
         background = Color.parseColor(dark ? "#181818" : "#F4F6FA"); surface = Color.parseColor(dark ? "#272727" : "#FFFFFF");
         ink = Color.parseColor(dark ? "#F5F5F5" : "#172132"); muted = Color.parseColor(dark ? "#B8BDC7" : "#5D687A");
         accent = Color.parseColor(dark ? "#88A8FF" : "#345BD6"); border = Color.parseColor(dark ? "#404040" : "#E2E7F0");
@@ -222,7 +222,7 @@ public final class MainActivity extends Activity {
     private void renderTabs() {
         if (tabRow == null) return;
         tabRow.removeAllViews();
-        String[] tabs = {"分身应用", "全部应用", "空间管理"};
+        String[] tabs = {"空间", "全部应用", "空间管理", "设置"};
         for (int i = 0; i < tabs.length; i++) {
             final int tab = i;
             Button button = smallButton(tabs[i]);
@@ -239,11 +239,33 @@ public final class MainActivity extends Activity {
         renderTabs();
         managerList.removeAllViews();
         String filter = managerFilter == null ? "" : managerFilter.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
-        if (managerTab == 0) renderCloneRows(filter);
+        if (managerTab == 3) renderSettings();
+        else if (managerTab == 0) renderCloneRows(filter);
         else if (managerTab == 2) renderSpaceRows();
         else renderAllRows(filter);
     }
-    private void cloneButtons(LinearLayout row, ApplicationInfo app, String label, int id) {
+    private void settingRow(String title,String desc,String key,boolean def){
+ LinearLayout card=column();card.setPadding(dp(16),dp(14),dp(16),dp(14));card.setBackground(panel(surface));
+ LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=dp(10);managerList.addView(card,lp);
+ text(card,title,16,ink,true);text(card,desc,13,muted,false);
+ android.widget.Switch sw=new android.widget.Switch(this);sw.setText("开启");sw.setTextColor(ink);
+ sw.setChecked(getSharedPreferences("parity",MODE_PRIVATE).getBoolean(key,def));
+ sw.setOnCheckedChangeListener((v,on)->{getSharedPreferences("parity",MODE_PRIVATE).edit().putBoolean(key,on).apply();suAsync("setting "+key+" "+(on?1:0),r->{});});
+ card.addView(sw);}
+ private void renderSettings(){
+  text(managerList,"设置",20,ink,true);
+  settingRow("各空间独立权限","开启后分身权限按空间独立保存，在分身权限里修改只影响该空间；主空间和999保持原生。切换后重启一次。","permission.independent",true);
+  settingRow("各空间独立通知管理","分身通知按空间独立读写。","notification.independent",true);
+  settingRow("各空间独立自启动","分身自启动按空间独立开关。","autostart.independent",false);
+  settingRow("桌面名称显示数字编号","桌面应用名称后自动加空间编号；改名只改文字。","name.number",true);
+  settingRow("图标数字角标","所有分身空间共用开关，配合名称编号区分空间。","icon.badge",true);
+  settingRow("最近任务显示空间","模块空间任务卡显示在最近任务里（主空间始终显示）。","recents.show",true);
+  settingRow("应用选择器显示空间","模块空间应用出现在应用选择器里。","picker.show",true);
+  settingRow("停用空间后隐藏桌面图标","停用的空间图标从桌面隐藏，重新启用恢复。","hide.stopped",false);
+  settingRow("隐藏管家桌面图标","开启后桌面不显示管家图标，可从设置应用列表打开。","hide.manager",false);
+  text(managerList,"系统分身999只读显示，由系统双开管理，本管理器不创建/删除/停止999。模块槽位998..900共99个。",13,muted,false);
+ }
+ private void cloneButtons(LinearLayout row, ApplicationInfo app, String label, int id) {
         String shownName = displayName(app.packageName, label, id);
         Button start = smallButton("启动");
         start.setOnClickListener(v -> runMiapp("start " + app.packageName + " " + id, "启动 " + shownName + " 分身 " + id));
@@ -347,6 +369,9 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("开始同步", (d, w) -> runMiapp("sync-media " + space, "同步媒体到空间 " + space))
                 .setNegativeButton("取消", null).show());
             row.addView(sync, new LinearLayout.LayoutParams(0, -2, 1));
+            Button repair = smallButton("修复存储");
+            repair.setOnClickListener(v -> runMiapp("repair-storage " + space, "修复空间 " + space + " 存储（补齐系统应用，完成后建议重启）"));
+            row.addView(repair, new LinearLayout.LayoutParams(0, -2, 1));
             Button remove = smallButton("删除空间 " + space);
             remove.setOnClickListener(v -> confirmRemoveSpace(space, names));
             row.addView(remove, new LinearLayout.LayoutParams(0, -2, 1));

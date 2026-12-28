@@ -115,7 +115,7 @@ final class ClientHook {
         if(!stripped.equals(base)&&stripped.length()>0
                 &&Character.isDigit(stripped.charAt(stripped.length()-1)))
             return stripped;
-        return stripped+"\u00b7"+user;
+        return ParitySettings.get("name.number",true)?stripped+"\u00b7"+user:stripped;
     }
     private static int itemUserId(Object item){
         try{ Object v=HookReflect.callMethod(item,"getUserId"); if(v instanceof Integer)return (Integer)v; }catch(Throwable ignored){}

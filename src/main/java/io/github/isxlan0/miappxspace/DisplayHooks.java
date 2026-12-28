@@ -49,7 +49,7 @@ final class DisplayHooks {
                 note=note.substring(0,note.length()-String.valueOf(id).length()-1);
             return note;
         }
-        return baseLabel(pkg)+"·"+id;
+        return ParitySettings.get("name.number",true)?baseLabel(pkg)+"·"+id:baseLabel(pkg).toString();
     }
     static ApplicationInfo app(ApplicationInfo original,int id)throws Exception{
         ApplicationInfo copy=new ApplicationInfo(original);copy.nonLocalizedLabel=displayLabel(copy.packageName,id);return copy;

@@ -323,8 +323,10 @@ final class ProfileBackend {
     // 6). Install both system packages into the module space only;
     // these are the only system-app exceptions, never 999/owner.
     static String ensureMediaProvider(int id){
-        return ensureSystemPackage("com.android.providers.media.module",id,"MediaProvider")
-              +ensureSystemPackage("com.android.externalstorage",id,"ExternalStorage");
+        StringBuilder log=new StringBuilder();
+        for(String pkg:SystemAppSet.PACKAGES)if(!SystemAppSet.blocked(pkg))
+            log.append(ensureSystemPackage(pkg,id,pkg));
+        return log.toString();
     }
     static Object volumeObject(Object binder,int id)throws Exception{
         java.lang.reflect.Field f=binder.getClass().getDeclaredField("mVolumes");
@@ -468,6 +470,12 @@ final class ProfileBackend {
             out.putStringArray("entries",entries.toArray(new String[0]));
             out.putIntArray("ids",spaces(p));
             return;
+        }
+        if("repair-storage".equals(op)){
+            if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");
+            verify(id,p);String log=ensureMediaProvider(id);boot(id);markSetupComplete(id);
+            log+=ensureStorageMounted(id);log+=scanMedia(id);
+            out.putString("scan",log+"\n初始化完成，建议重启一次后查看相册。");out.putInt("user",id);return;
         }
         if("scan-media".equals(op)){
             if(id<CloneRegistry.MIN||id>CloneRegistry.MAX)throw new SecurityException("Invalid clone target");

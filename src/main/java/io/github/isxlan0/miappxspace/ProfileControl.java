@@ -303,6 +303,16 @@ public final class ProfileControl {
                     ?ProfileRpc.call("perm-state",a[1],id)
                     :ProfileRpc.call("perm-set",a[1],id,a[3]+":"+a[4]);
                 System.out.print(result.getString("permState"));
+            }else if(cmd.equals("repair-storage")){
+                int id=id(a[1]);ready();ensureStorageDirs(id);
+                System.out.println(ProfileRpc.call("repair-storage",null,id).getString("scan"));
+            }else if(cmd.equals("setting")){
+                if(a.length>=4)ParitySettings.set(a[1], "1".equals(a[2]));
+                System.out.println(a[1]+"="+(ParitySettings.get(a[1],true)?1:0));
+            }else if(cmd.equals("autostart")){
+                pkg(a[1]);int id=id(a[2]);
+                if(a.length>=4)ParitySettings.set("autostart."+id+"."+a[1],"1".equals(a[3]));
+                System.out.println("autostart="+(ParitySettings.get("autostart."+id+"."+a[1],false)?1:0));
             }else if(cmd.equals("sync-media")){
                 int id=id(a[1]);ready();syncMedia(id);
             }else if(cmd.equals("stop-space")){
